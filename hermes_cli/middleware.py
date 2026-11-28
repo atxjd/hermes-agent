@@ -136,9 +136,25 @@ def apply_tool_request_middleware(
 def run_llm_execution_middleware(
     request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
     """Run provider execution through registered LLM execution middleware."""
+    from hermes_cli.request_admission import backend, check_request
+
+    original = context.pop("original_request", request)
+    policy = backend()
+    if policy is not None:
+        route = {k: context.get(k) for k in ("model", "provider", "api_mode", "base_url", "session_id")}
+        check_request(policy, original, purpose="primary", **route)
+        if request is not original:
+            check_request(policy, request, purpose="primary", **route)
+
+        def admitted_call(payload):
+            check_request(policy, payload, purpose="primary", **route)
+            return next_call(payload)
+    else:
+        admitted_call = next_call
+
     return _run_execution_chain(
-        LLM_EXECUTION_MIDDLEWARE, next_call,
-        request=request, original_request=context.pop("original_request", request), **context)
+        LLM_EXECUTION_MIDDLEWARE, admitted_call,
+        request=request, original_request=original, **context)
 
 
 def run_tool_execution_middleware(
