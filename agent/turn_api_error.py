@@ -378,6 +378,14 @@ def settle_unrecovered_error(
         logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries
+    elif is_rate_limited and retry_count < max_retries:
+        from agent.retry_utils import RETRY_AFTER_CAP_S, unrecoverable_cooldown_seconds
+        if (_long_cooldown := unrecoverable_cooldown_seconds(api_error)) is not None:
+            logger.info(
+                "%sRate-limit cooldown (%.0fs) exceeds retry wait cap (%.0fs) — ending retries after attempt %s",
+                agent.log_prefix, _long_cooldown, RETRY_AFTER_CAP_S, retry_count,
+            )
+            retry_count = max_retries
     if retry_count >= max_retries:
         # Before fallback, rebuild the primary client once per API call block for
         # transient transport errors (stale pool, TCP reset).

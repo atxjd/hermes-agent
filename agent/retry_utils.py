@@ -84,10 +84,31 @@ def _quota_reset_seconds(m: re.Match[str]) -> float:
     return value / 1000.0 if m.group(2).lower() == "ms" else value
 
 
+_RESET_AFTER_RE = re.compile(
+    r"reset\s+after\s+"
+    r"(?:(\d+(?:\.\d+)?)\s*(?:d|day|days)\b\s*)?"
+    r"(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b\s*)?"
+    r"(?:(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b\s*)?"
+    r"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b)?",
+    re.IGNORECASE,
+)
+
+
 def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     if not any(m.groups()):  # "resets in" with no unit-bearing number: not this grammar
         return None
     return float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+
+
+def _reset_after_seconds(m: re.Match[str]) -> Optional[float]:
+    if not any(m.groups()):
+        return None
+    return (
+        float(m.group(1) or 0) * 86400
+        + float(m.group(2) or 0) * 3600
+        + float(m.group(3) or 0) * 60
+        + float(m.group(4) or 0)
+    )
 
 
 # An explicit "retry after N s" wins over "resets in ..." (the credential pool's precedence):
@@ -98,6 +119,7 @@ RETRY_DELAY_PATTERNS = (
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_RE, _resets_in_seconds),
+    (_RESET_AFTER_RE, _reset_after_seconds),
 )
 
 
@@ -193,3 +215,11 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))
     return value if value is not None and value > 0 else None
+
+
+def unrecoverable_cooldown_seconds(error: Any, *, cap: float = RETRY_AFTER_CAP_S) -> Optional[float]:
+    """Return the provider cooldown when it strictly exceeds ``cap``, else None."""
+    cooldown = provider_retry_after_seconds(error)
+    if cooldown is None:
+        cooldown = reset_delay_from_message(_error_text(error))
+    return cooldown if cooldown is not None and cooldown > cap else None
