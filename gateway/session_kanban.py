@@ -445,7 +445,8 @@ def _run_task_turns(agent, frame, history, context):
         result = agent.run_conversation(prompt, conversation_history=_stored_conversation(agent),
                                         turn_author=KANBAN_TURN_AUTHOR)
         return result.get('final_response', '')
-    run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
+    run_kanban_goal_loop(task_id=context['task_id'], run_id=context['run_id'], board_db=context['db'],
+                         goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
         first_response=result.get('final_response', ''))
     return result

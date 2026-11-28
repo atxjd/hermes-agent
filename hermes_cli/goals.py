@@ -864,12 +864,14 @@ def _render_background_block(background_processes: Optional[list[dict[str, Any]]
 def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
     reasoning_effort, retries) all apply. Returns the raw reply text."""
+    from hermes_cli.request_admission import goal_judge_options
+
     # See #35566.
     # Route through call_llm — same #35566 fix as the judge call above.
     resp = call_llm(
         task="goal_judge",
         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-        temperature=0, max_tokens=_goal_judge_max_tokens(), timeout=timeout,
+        temperature=0, max_tokens=_goal_judge_max_tokens(), timeout=timeout, **goal_judge_options(),
     )
     try:
         return resp.choices[0].message.content or ""
@@ -1618,6 +1620,8 @@ _KANBAN_TERMINAL_STATUSES = {
 def run_kanban_goal_loop(
     *,
     task_id: str,
+    run_id: Optional[int] = None,
+    board_db: Optional[str] = None,
     goal_text: str,
     run_turn,
     task_status_fn,
@@ -1678,7 +1682,9 @@ def run_kanban_goal_loop(
         from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
         affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id}")
         try:
-            verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
+            from hermes_cli.request_admission import board_judge_scope
+            with board_judge_scope(task_id, run_id, board_db):
+                verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
         finally:
             if affinity_token is not None:
                 reset_affinity_scope(affinity_token)

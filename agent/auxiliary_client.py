@@ -1532,6 +1532,7 @@ class _CodexCompletionsAdapter:
             from agent.sdk_transform_bypass import bypass_sdk_request_transform
             # Keep bulk wire payload out of the SDK's GIL-holding request transform.
             stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
+            _admit_auxiliary_sdk_request(self._client, stream_kwargs, api_mode="codex_responses")
             event_stream = self._client.responses.create(**stream_kwargs)
             guard.adopt_stream(event_stream)
             # The timer may fire while responses.create() is blocked; if the cancelled attempt
@@ -2505,6 +2506,9 @@ _RUNTIME_MAIN_CONTEXT: contextvars.ContextVar[Optional[dict[str, Any]]] = (
 _RELAY_AUX_CALL_CONTEXT: contextvars.ContextVar[Optional[dict[str, Any]]] = (
     contextvars.ContextVar("auxiliary_relay_call", default=None)
 )
+_AUX_ADMISSION_ROUTE: contextvars.ContextVar[tuple[str | None, str | None]] = (
+    contextvars.ContextVar("auxiliary_admission_route", default=(None, None))
+)
 
 
 @contextlib.contextmanager
@@ -2611,6 +2615,43 @@ def _provider_callback_async(create: Callable[[dict[str, Any]], Any], judged: li
     return call
 
 
+@contextlib.contextmanager
+def _aux_admission_route(provider: str | None, api_mode: str | None):
+    token = _AUX_ADMISSION_ROUTE.set((provider, api_mode))
+    try:
+        yield
+    finally:
+        _AUX_ADMISSION_ROUTE.reset(token)
+
+
+def _admit_auxiliary_sdk_request(
+    client: Any, request: dict[str, Any], *, task: str | None = None,
+    provider: str | None = None, api_mode: str | None = None,
+) -> None:
+    from hermes_cli.request_admission import admit_request
+
+    relay = _RELAY_AUX_CALL_CONTEXT.get() or {}
+    attempt_provider, attempt_api_mode = _AUX_ADMISSION_ROUTE.get()
+    purpose = task or relay.get("task")
+    admit_request(
+        request, purpose=purpose if purpose != "unknown" else None,
+        provider=attempt_provider or provider or _effective_provider_for_client(client, relay.get("provider", "")),
+        api_mode=api_mode or attempt_api_mode or relay.get("api_mode") or "chat_completions",
+        base_url=getattr(client, "base_url", None),
+        session_id=_runtime_main_value("session_id"),
+    )
+
+
+def _admitted_auxiliary_create(
+    client: Any, request: dict[str, Any], *, task: str | None = None, provider: str | None = None,
+) -> Any:
+    # Built-in Codex shims authorize their translated request at the Responses SDK send.
+    # Other shims are authorized at their facade until their native sends are ported.
+    if type(client) not in (CodexAuxiliaryClient, AsyncCodexAuxiliaryClient):
+        _admit_auxiliary_sdk_request(client, request, task=task, provider=provider)
+    return client.chat.completions.create(**request)
+
+
 def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
@@ -2626,8 +2667,14 @@ def _relay_sync_completion(
     task = relay_context.get("task")
     relay_context["stream_provider"] = provider or relay_context.get("provider")
     judged: list[_ClassifiedAttempt] = []
-    callback = _provider_callback(
-        create or (lambda request: _create_with_progress(client, request, task, provider=provider or "")), judged)
+    def send(request: dict[str, Any]) -> Any:
+        with _aux_admission_route(provider, api_mode):
+            if create is not None:
+                _admit_auxiliary_sdk_request(client, request, provider=provider, api_mode=api_mode)
+                return create(request)
+            return _create_with_progress(client, request, task, provider=provider or "")
+
+    callback = _provider_callback(send, judged)
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     # Isolate only the provider callback so the owning thread can unwind its lease/DB
     # transaction on hard cancel without touching the shared client.
@@ -2663,8 +2710,14 @@ async def _relay_async_completion(
     kwargs = prepare_chat_messages(client, kwargs)
     # Async twin of the seam default above (#98466).
     judged: list[_ClassifiedAttempt] = []
-    callback = _provider_callback_async(
-        create or (lambda request: _acreate_with_progress(client, request, provider=provider or "")), judged)
+    async def send(request: dict[str, Any]) -> Any:
+        with _aux_admission_route(provider, api_mode):
+            if create is not None:
+                _admit_auxiliary_sdk_request(client, request, provider=provider, api_mode=api_mode)
+                return await create(request)
+            return await _acreate_with_progress(client, request, provider=provider or "")
+
+    callback = _provider_callback_async(send, judged)
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return await callback(kwargs)
@@ -2696,7 +2749,10 @@ def _relay_sync_stream(
     kwargs = prepare_chat_messages(client, kwargs)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
-    create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+    def create(request: dict[str, Any]) -> Any:
+        with _aux_admission_route(provider, api_mode):
+            return _admitted_auxiliary_create(client, bypass_chat_sdk_request_transform(request, client))
+
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -4864,6 +4920,18 @@ def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:
                           "OAuth token found (run: hermes model -> xAI Grok OAuth — SuperGrok / Premium+)")
 
 
+def _managed_auxiliary_route(req: _ResolveRequest, base_url: str, api_mode: str | None = None) -> _ResolveRequest:
+    from hermes_cli.request_admission import check_managed_model_route, managed_model_routes_required
+
+    if not managed_model_routes_required():
+        return req
+    mode = api_mode or req.api_mode or (
+        "anthropic_messages" if _endpoint_speaks_anthropic_messages(base_url) else "chat_completions"
+    )
+    check_managed_model_route(provider=req.provider, api_mode=mode, base_url=base_url, model=req.model)
+    return req._replace(api_mode=mode)
+
+
 def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     """Custom endpoint (OPENAI_BASE_URL + OPENAI_API_KEY)."""
     provider, model, main_runtime = req.provider, req.model, req.main_runtime
@@ -4907,6 +4975,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
     if custom_base and custom_key:
+        req = _managed_auxiliary_route(req, wrap_base or custom_base)
         if _is_actual_auxiliary_route(req, custom_base):
             from hermes_cli.auth import normalize_actual_base_url
             custom_base = normalize_actual_base_url(custom_base)
@@ -4972,13 +5041,14 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
     # whatever the caller left blank, never replaces what the caller set (compression prompts carry
     # conversation history, so a silently swapped destination is a data-routing bug, not a nuisance).
     custom_base = (req.explicit_base_url or custom_entry.get("base_url") or "").strip()
+    entry_api_mode = (req.api_mode or custom_entry.get("api_mode") or "").strip()
+    req = _managed_auxiliary_route(req, custom_base, entry_api_mode)
     custom_key = _normalize_api_key(req.explicit_api_key) or _named_custom_api_key(custom_entry, provider, custom_base, req.model)
     if custom_key == "no-key-required":
         logger.warning("resolve_provider_client: named custom provider %r has no resolvable "
                        "api_key — request will be sent with placeholder no-key-required "
                        "and will 401 on auth-required endpoints", custom_entry.get("name") or provider)
     # Actual's wire protocol takes precedence over persisted task/provider modes.
-    entry_api_mode = (req.api_mode or custom_entry.get("api_mode") or "").strip()
     if _is_actual_auxiliary_route(req, custom_base):
         from hermes_cli.auth import normalize_actual_base_url
         custom_base = normalize_actual_base_url(custom_base)
@@ -5234,6 +5304,11 @@ def resolve_provider_client(
     original_provider = (provider or "").strip().lower()
     provider = _normalize_aux_provider(provider)
     api_mode = _canonical_api_mode(str(api_mode or "")).lower() or None
+    from hermes_cli.request_admission import check_managed_model_route
+
+    check_managed_model_route(
+        provider=provider, api_mode=api_mode, base_url=explicit_base_url, model=model, resolved=False,
+    )
     # MoA chokepoint: "moa" is not an HTTP provider; resolve to the aggregator so direct callers don't
     # dead-end in unknown-provider. Unresolvable preset → leave untouched for the normal diagnostic.
     if provider == "moa":
@@ -6915,13 +6990,13 @@ def _create_with_progress_once(
     # total ceiling instead of idling out (#114938). Progress ticks only for
     # substantive stream payloads or a completed usable response.
     if (not _aux_progress_active() and not force_stream) or _client_streams_internally(client):
-        response = client.chat.completions.create(**kwargs)
+        response = _admitted_auxiliary_create(client, kwargs, task=task, provider=provider)
         if not _client_streams_internally(client):
             _notify_aux_provider_response()
         return response
     stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
     try:
-        chunks = client.chat.completions.create(**stream_kwargs)
+        chunks = _admitted_auxiliary_create(client, stream_kwargs, task=task, provider=provider)
     except Exception as exc:
         # Genuine provider failures aren't streaming's fault: surface them (classified) for the
         # recovery ladder, as a plain call would.
@@ -6937,7 +7012,7 @@ def _create_with_progress_once(
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
         _notify_aux_dispatch()
-        response = client.chat.completions.create(**kwargs)
+        response = _admitted_auxiliary_create(client, kwargs, task=task, provider=provider)
         _notify_aux_provider_response()
         return response
     # Some shims (MoA quiet mode, defensive adapters) return a complete response despite
@@ -7130,7 +7205,7 @@ async def _aggregate_chat_stream_async(
 async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Optional[str] = None) -> Any:
     """Async create() for stream-only providers: ``stream=True`` + aggregate the async chunks."""
     stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
-    chunks = await client.chat.completions.create(**stream_kwargs)
+    chunks = await _admitted_auxiliary_create(client, stream_kwargs, task=task)
     if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
         return chunks
     return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling)
@@ -7150,13 +7225,13 @@ async def _acreate_with_progress(
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
     if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
-        response = await client.chat.completions.create(**kwargs)
+        response = await _admitted_auxiliary_create(client, kwargs, task=task, provider=provider)
         if not _async_client_streams_internally(client):
             _notify_aux_provider_response()
         return response
     stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
     try:
-        chunks = await client.chat.completions.create(**stream_kwargs)
+        chunks = await _admitted_auxiliary_create(client, stream_kwargs, task=task, provider=provider)
     except Exception as exc:
         # Only a rejected stream NEGOTIATION falls back to a plain call (mirrors the sync wrapper); a
         # failure mid-consumption below reaches the classified recovery ladder instead of silently
@@ -7171,7 +7246,7 @@ async def _acreate_with_progress(
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
         _notify_aux_dispatch()
-        response = await client.chat.completions.create(**kwargs)
+        response = await _admitted_auxiliary_create(client, kwargs, task=task, provider=provider)
         _notify_aux_provider_response()
         return response
     if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
@@ -8015,7 +8090,8 @@ def _call_llm_impl(
         if task == "moa_aggregator" and isinstance(client, CodexAuxiliaryClient):
             # Responses-shim clients consume the stream internally and return a completed
             # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-            return client.chat.completions.create(**kwargs)
+            with _aux_admission_route(request_provider, req.resolved_api_mode):
+                return _admitted_auxiliary_create(client, kwargs, task=task)
         return _relay_sync_stream(client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode)
 
     def _primary() -> Any:

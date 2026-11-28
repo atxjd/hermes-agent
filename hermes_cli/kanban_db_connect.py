@@ -721,7 +721,8 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     ``<root>/kanban/current`` -> ``default``)."""
     path = db_path if db_path is not None else _kb.kanban_db_path(board=board)
     from agent.delegation_context import kanban_path_is_fenced
-    if kanban_path_is_fenced(path):
+    from hermes_cli.request_admission import board_read_only
+    if kanban_path_is_fenced(path) or board_read_only(path):
         # Reads must not enter schema/backfill write transactions. Never create a
         # missing board or migrate on a descendant's behalf; the owner initializes it.
         conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
@@ -1247,7 +1248,11 @@ def write_txn(conn: sqlite3.Connection, *, allow_nested: bool = False):
     (``complete_task`` & co.) must never run under an open outer transaction,
     since those side effects would fire while the outer txn can still roll back.
     """
-    _kb._assert_not_delegated_child_mutation(_main_db_file(conn))
+    from hermes_cli.request_admission import board_read_only
+    path = _main_db_file(conn)
+    if board_read_only(path):
+        raise PermissionError("Board writes are restricted by the installed policy")
+    _kb._assert_not_delegated_child_mutation(path)
     if getattr(conn, "in_transaction", False):
         if not allow_nested:
             raise RuntimeError(

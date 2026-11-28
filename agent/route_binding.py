@@ -89,13 +89,19 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
 
+    from hermes_cli.request_admission import check_managed_model_route
+
+    effective_provider = check_managed_model_route(
+        provider=provider, api_mode=api_mode, base_url=base_url, model=model,
+        session_id=getattr(agent, "session_id", None),
+    )
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None
-    agent.model, agent.provider, agent.requested_provider = model, provider, provider
+    agent.model, agent.provider, agent.requested_provider = model, effective_provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))

@@ -61,6 +61,7 @@ from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
+from hermes_cli.request_admission import AdmissionDenied
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
@@ -1767,6 +1768,12 @@ def _run_conversation_turn(
                 break
             if _v.action == "continue":
                 continue
+        except AdmissionDenied as error:
+            s.final_response = f"Request refused by the installed policy ({error.code})."
+            s._turn_exit_reason = "admission_denied"
+            result = _finalize_from_state(agent, s)
+            result.update(error=s.final_response, failed=True)
+            return result
         except Exception as e:
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break

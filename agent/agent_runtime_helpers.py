@@ -1952,11 +1952,18 @@ def switch_model(
     api_mode, base_url, destination_capabilities = _resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
+    from hermes_cli.request_admission import check_managed_model_route
+
+    effective_provider = check_managed_model_route(
+        provider=new_provider, api_mode=api_mode, base_url=base_url or agent.base_url,
+        model=new_model, session_id=getattr(agent, "session_id", None),
+    )
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
-            agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm
+            agent, new_model, effective_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm
         )
+        agent.requested_provider = new_provider
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
         raise

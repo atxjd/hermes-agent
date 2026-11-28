@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
+from hermes_cli.request_admission import AdmissionDenied
 from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
@@ -32,7 +33,7 @@ from agent.error_classifier import (
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
-from agent.chat_completion_headers import _chat_completion_capturing_headers
+from agent.chat_completion_headers import _admit_primary_sdk_request, _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
@@ -780,6 +781,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
         _completions = getattr(getattr(agent.client, "chat", None), "completions", None)
         if not callable(getattr(_completions, "prepare", None)):
             api_kwargs.pop("_moa_prepared_request", None)
+        _admit_primary_sdk_request(agent, agent.client, api_kwargs)
         return agent.client.chat.completions.create(**api_kwargs)
     request_client = make_client("chat_completion_request")
     # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
@@ -2430,6 +2432,12 @@ def _with_stream_emitters(agent, run):
         start()
     try:
         response = run()
+    except AdmissionDenied as exc:
+        end = getattr(agent, "_emit_stream_end", None)
+        if end is not None:
+            with contextlib.suppress(Exception):
+                end(final_text="", finished=False, error=str(exc))
+        raise
     except Exception as exc:
         end = getattr(agent, "_emit_stream_end", None)
         if end is not None:
@@ -2887,6 +2895,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # #93650: as above — the streaming path carries the same bulk
         # messages/tools payload and pays the same client-side walk.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
+        _admit_primary_sdk_request(self.agent, request_client, stream_kwargs, api_mode="chat_completions")
         return request_client.chat.completions.create(**stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
@@ -3679,8 +3688,8 @@ class _StreamingCall(StreamingWaitMonitor):
                     if self._route_switched_under_request():
                         self.result["error"] = e
                         return
-        except InterruptedError as e:
-            # Fast pre-retry interrupt surfaces through the normal result channel.
+        except (AdmissionDenied, InterruptedError) as e:
+            # Refusal and pre-retry interrupt must cross the worker result channel.
             self.result["error"] = e
             return
         finally:
@@ -3887,15 +3896,19 @@ class _StreamingCall(StreamingWaitMonitor):
             self.worker = threading.Thread(target=_context_thread_target(self._run_call), daemon=True)
             self.worker.start()
             self._monitor_loop()
+        # Read the outcome once: an abandoned worker can still write into ``self.result`` later.
+        error, response = self.result["error"], self.result["response"]
+        if isinstance(error, AdmissionDenied):
+            raise error
         if self._monitor_interrupted["yes"]:
             raise InterruptedError("Agent interrupted during streaming API call")
         if self.agent._interrupt_requested:  # worker returned early before the monitor saw the flag
             raise InterruptedError("Agent interrupted during streaming API call (post-worker)")
-        # Read the outcome once: an abandoned worker can still write into ``self.result`` later.
-        error, response = self.result["error"], self.result["response"]
         if self._abandon_error is not None:
             # Same bounded Relay join as /stop (#81521), before the retry opens a new scope.
             _join_worker_for_relay_teardown(self.worker, label="Abandoned streaming")
+            if isinstance(self.result["error"], AdmissionDenied):
+                raise self.result["error"]
             error, response = self._abandon_error, None
             self._forget_invisible_deltas(error)  # nothing visible: retry, not a stub
         if error is not None:

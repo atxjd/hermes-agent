@@ -2125,7 +2125,17 @@ def init_agent(
     agent.acp_command = acp_command or command
     agent.acp_args = list(acp_args or args or [])
     _resolve_api_mode(agent, api_mode, provider_name, base_url)
+    from hermes_cli.request_admission import check_managed_model_route
+
+    agent.provider = check_managed_model_route(
+        provider=agent.provider, api_mode=agent.api_mode, base_url=agent.base_url,
+        model=agent.model, session_id=session_id,
+    )
     _finalize_routing(agent, api_mode, credential_pool)
+    check_managed_model_route(
+        provider=agent.provider, api_mode=agent.api_mode, base_url=agent.base_url,
+        model=agent.model, session_id=session_id,
+    )
 
     # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:

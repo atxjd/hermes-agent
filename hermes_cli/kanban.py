@@ -857,9 +857,11 @@ def _goal_mode_handoff_rejection(task: Optional[kb.Task], evidence: str):
         from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
         affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task.id}")
         try:
-            verdict, reason, _, _, transport_failed = judge_goal(
-                goal=f"{task.title}\n\n{task.body or ''}".strip(),
-                last_response=evidence.strip())
+            from hermes_cli.request_admission import board_judge_scope
+            with board_judge_scope(task.id, task.current_run_id, str(kb.kanban_db_path())):
+                verdict, reason, _, _, transport_failed = judge_goal(
+                    goal=f"{task.title}\n\n{task.body or ''}".strip(),
+                    last_response=evidence.strip())
         finally:
             if affinity_token is not None:
                 reset_affinity_scope(affinity_token)

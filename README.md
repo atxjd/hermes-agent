@@ -10,6 +10,9 @@ This fork is for plugin authors running multiple bots in shared conversations. A
 | Recognize a direct request from another bot | A `resolve_bot_loop_guard` plugin can mark an explicit peer mention. Duplicate-message, hop-count, and rate limits still apply. |
 | Understand a skipped message | Subscribe to `on_gateway_message_gated` for bot-loop decisions and Slack thread replies skipped by the mention requirement. The plugin decides how to report the event. |
 | Keep blocked tasks from restarting prematurely | The task board preserves loop and triage blocks until an unblock event. |
+| Apply an installation's model policy | An optional installation-owned backend checks the route before model execution and before SDK sends. It can select the goal judge's model from trusted board context and require read-only local board access. |
+
+The optional backend is selected by `hermes_cli/admission_backend.json` beside the installed application. Its `module` field names an importable Python module. The interface and failure behavior are defined in [request_admission.py](hermes_cli/request_admission.py). Installations without this file use the upstream routing behavior.
 
 The `ext/v0.23.5` branch starts from [upstream v0.23.5](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.5). You supply the plugins and qualify them when you move to another release. For a standard installation, upstream provides the shorter maintenance path. The upstream project overview follows below.
 
