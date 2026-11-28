@@ -170,7 +170,11 @@ def _kanban_handler(tool_name: str) -> Callable:
             except _Reject as e:
                 return e.args[0]
             except Exception as e:
-                if not isinstance(e, ValueError):
+                if not (
+                    isinstance(e, ValueError)
+                    or getattr(e, "is_policy_refusal", False)
+                    or type(e).__name__ == "MutationDenied"
+                ):
                     logger.exception(f"{tool_name} failed")
                 return tool_error(f"{tool_name}: {e}")
         return wrapper
