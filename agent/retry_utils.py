@@ -335,3 +335,11 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None
+
+
+def unrecoverable_cooldown_seconds(error: Any, *, cap: float = RETRY_AFTER_CAP_S) -> Optional[float]:
+    """Return the provider cooldown when it strictly exceeds ``cap``, else None."""
+    cooldown = provider_retry_after_seconds(error)
+    if cooldown is None:
+        cooldown = reset_delay_from_message(_error_text(error))
+    return cooldown if cooldown is not None and cooldown > cap else None
