@@ -20,7 +20,8 @@ def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | N
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-        return client.chat.completions.create(**kwargs)
+        with aux._aux_admission_route(req.request_provider, req.resolved_api_mode):
+            return aux._admitted_auxiliary_create(client, kwargs, task=task)
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 
