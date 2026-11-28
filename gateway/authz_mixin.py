@@ -813,18 +813,71 @@ class GatewayAuthorizationMixin:
         platform = source.platform.value if source.platform else ""
         return (self._adapter_profile_for_source(source) or "", platform, str(source.chat_id or ""))
 
+    def _emit_bot_guard_gated(self, source: SessionSource, conversation: tuple, reason: str) -> None:
+        """Notify ``on_gateway_message_gated`` subscribers under the transport profile's scope."""
+        try:
+            from hermes_cli.lifecycle import has_hook, invoke_hook
+
+            def _fire() -> None:
+                if not has_hook("on_gateway_message_gated"):
+                    return
+                invoke_hook(
+                    "on_gateway_message_gated",
+                    platform=source.platform.value if source.platform else "",
+                    gate="bot_loop_guard",
+                    reason=reason,
+                    chat_id=str(source.chat_id or ""),
+                    thread_id=source.thread_id,
+                    user_id=str(source.user_id or ""),
+                    message_id=source.message_id,
+                    scope_id=source.scope_id,
+                    conversation=conversation,
+                    source=source,
+                    gateway=self,
+                )
+
+            self._under_authorization_profile(source, _fire)
+        except Exception:
+            logger.debug("on_gateway_message_gated dispatch failed", exc_info=True)
+
+    def _resolve_bot_guard_directive(self, event, source: SessionSource, conversation: tuple) -> dict:
+        """Consult ``resolve_bot_loop_guard`` plugins under the transport profile's scope."""
+        try:
+            from hermes_cli.lifecycle import has_hook, invoke_hook
+
+            def _ask() -> dict:
+                if not has_hook("resolve_bot_loop_guard"):
+                    return {}
+                for res in invoke_hook(
+                    "resolve_bot_loop_guard",
+                    event=event,
+                    source=source,
+                    conversation=conversation,
+                    gateway=self,
+                ):
+                    if isinstance(res, dict):
+                        return res
+                return {}
+
+            return self._under_authorization_profile(source, _ask) or {}
+        except Exception:
+            logger.debug("resolve_bot_loop_guard invocation failed", exc_info=True)
+            return {}
+
     def _admit_bot_message(self, source: SessionSource) -> bool:
         """Count one authorized bot-authored inbound message. False when it trips the budget or the chat is cooling down.
         The inbound handler calls this once per message; ``_is_user_authorized`` only peeks because it is asked several times."""
         if not getattr(source, "is_bot", False):
             return True
-        allowed, state = self._bot_loop_guard_instance().admit(self._bot_loop_guard_conversation(source))
+        conversation = self._bot_loop_guard_conversation(source)
+        allowed, state = self._bot_loop_guard_instance().admit(conversation)
         if state == "tripped":
             logger.warning(
                 "Bot loop guard is dropping bot messages in %s chat %s: bot %s sent one message too many "
                 "for the window, cooling down (gateway.bot_loop_guard in config.yaml).",
                 source.platform.value if source.platform else "", source.chat_id, source.user_id,
             )
+            self._emit_bot_guard_gated(source, conversation, state)
         return allowed
 
     def _admit_bot_chain(self, event) -> bool:
@@ -839,18 +892,35 @@ class GatewayAuthorizationMixin:
         if executing_admission.get() or getattr(event, "internal", False) or (
                 not is_bot and not self._bot_loop_guard_instance().tracking_chains):
             return True
-        allowed, state = self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().chain_admit(
-            self._bot_loop_guard_conversation(source), str(source.user_id or ""), str(event.text or ""), is_bot=is_bot))
+        conversation = self._bot_loop_guard_conversation(source)
+        directive = self._resolve_bot_guard_directive(event, source, conversation) if is_bot else {}
+        peer_mention = bool(directive.get("peer_mention"))
+        allowed, state = self._under_authorization_profile(
+            source,
+            lambda: self._bot_loop_guard_instance().chain_admit(
+                conversation,
+                str(source.user_id or ""),
+                str(event.text or ""),
+                is_bot=is_bot,
+                thread_id=source.thread_id,
+                peer_mention=peer_mention,
+            ),
+        )
         if not allowed:
             logger.info("Bot loop guard ended a bot exchange in %s chat %s (%s from %s; gateway.bot_loop_guard).",
                         source.platform.value if source.platform else "", source.chat_id, state, source.user_id)
+            self._emit_bot_guard_gated(source, conversation, state)
+        elif state == "peer_mention":
+            logger.info("Bot loop guard admitted a new hop in %s chat %s thread %s (peer_mention from %s; "
+                        "gateway.bot_loop_guard).", source.platform.value if source.platform else "",
+                        source.chat_id, source.thread_id, source.user_id)
         return allowed
 
     def _note_bot_reply(self, source) -> None:
         """This turn's reply to a bot peer went out: its next message answers an answer."""
         if getattr(source, "is_bot", False):
             self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().note_reply(
-                self._bot_loop_guard_conversation(source), str(source.user_id or "")))
+                self._bot_loop_guard_conversation(source), str(source.user_id or ""), thread_id=source.thread_id))
 
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.

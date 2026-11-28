@@ -86,6 +86,8 @@ HOST_OBJECT_BASES: dict[str, str] = {
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.
 HOST_DEGRADED_HOOKS: dict[str, str] = {
     "pre_gateway_dispatch": "receives the live gateway runner and session store",
+    "resolve_bot_loop_guard": "receives the live gateway runner and inbound event",
+    "on_gateway_message_gated": "may receive the live gateway runner on gateway-level drops",
 }
 
 

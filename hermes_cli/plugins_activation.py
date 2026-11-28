@@ -24,7 +24,7 @@ _GO_LIVE_LOCK = threading.Lock()
 # Hooks the gateway consults per inbound/outbound message: live as soon as the registry holds them.
 _GATEWAY_TRANSFORM_HOOKS = frozenset({
     "transform_llm_output", "transform_tool_result", "transform_terminal_output", "pre_gateway_dispatch",
-    "gateway_platform_event", "pre_command",
+    "resolve_bot_loop_guard", "on_gateway_message_gated", "gateway_platform_event", "pre_command",
 })
 
 
