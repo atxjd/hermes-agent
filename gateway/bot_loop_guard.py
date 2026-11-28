@@ -43,6 +43,7 @@ class BotLoopGuardSettings:
     cooldown_seconds: float = 600.0
     max_hops: int = 4
     bot_replies_expect_reply: bool = False
+    chain_scope: str = "channel"
 
 
 def _as_positive(raw, default: float) -> float:
@@ -68,6 +69,7 @@ def settings_from_config(cfg) -> BotLoopGuardSettings:
     if not isinstance(block, dict):
         return BotLoopGuardSettings()
     defaults = BotLoopGuardSettings()
+    chain_scope = str(block.get("chain_scope", "")).strip().lower()
     return BotLoopGuardSettings(
         enabled=parse_bool(str(block.get("enabled")), defaults.enabled),
         max_events=_as_positive_int(block.get("max_events"), defaults.max_events),
@@ -77,7 +79,15 @@ def settings_from_config(cfg) -> BotLoopGuardSettings:
         bot_replies_expect_reply=parse_bool(
             str(block.get("bot_replies_expect_reply")), defaults.bot_replies_expect_reply
         ),
+        chain_scope=chain_scope if chain_scope in {"channel", "thread"} else defaults.chain_scope,
     )
+
+
+def _chain_key(conversation: Hashable, thread_id: str | None, settings: BotLoopGuardSettings) -> Hashable:
+    """Keep the channel budget identity intact; only exchanges may be partitioned by thread."""
+    if settings.chain_scope == "thread" and thread_id:
+        return (conversation, str(thread_id))
+    return conversation
 
 
 def configured_bot_user(platform_config, user_id) -> bool:
@@ -158,12 +168,24 @@ class BotLoopGuard:
             events.append(now)
             return True, "ok"
 
-    def chain_admit(self, conversation: Hashable, sender: str, text: str, *, is_bot: bool) -> tuple[bool, str]:
+    def chain_admit(
+        self,
+        conversation: Hashable,
+        sender: str,
+        text: str,
+        *,
+        is_bot: bool,
+        thread_id: str | None = None,
+        peer_mention: bool = False,
+    ) -> tuple[bool, str]:
         """Apply the chain rules to one admitted inbound message. Returns ``(allowed, state)``; state is
-        ``disabled``, ``human`` (chain reset), ``ok``, ``held``, ``max_hops``, ``duplicate`` or ``reply_to_reply``."""
+        ``disabled``, ``human`` (chain reset), ``ok``, ``held``, ``peer_mention``, ``max_hops``, ``duplicate`` or
+        ``reply_to_reply``. ``peer_mention`` exempts an explicit peer request from ``reply_to_reply`` only;
+        ``duplicate``, ``max_hops`` and the channel sliding-window budget still apply."""
         settings = self._settings()
         if not settings.enabled:
             return True, "disabled"
+        conversation = _chain_key(conversation, thread_id, settings)
         now = self._clock()
         with self._lock:
             self._sweep(now, settings)
@@ -181,15 +203,18 @@ class BotLoopGuard:
             ask = (sender, hashlib.sha256(" ".join(str(text or "").split()).encode()).hexdigest())
             if ask in chain.asks:
                 return False, "duplicate"
+            state = "ok"
             if not settings.bot_replies_expect_reply and chain.replied_to == sender:
-                return False, "reply_to_reply"
+                if not peer_mention:
+                    return False, "reply_to_reply"
+                state = "peer_mention"
             if chain.hops >= settings.max_hops:
                 return False, "max_hops"
             chain.hops += 1
             chain.asks.add(ask)
-            return True, "ok"
+            return True, state
 
-    def settle_turn(self, conversation: Hashable, result) -> None:
+    def settle_turn(self, conversation: Hashable, result, *, thread_id: str | None = None) -> None:
         """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable`` / ``completed``):
         a billing or authentication failure no retry fixes holds the conversation, a completed turn
         releases it, anything else (interrupted, deferred, other failures) leaves it alone."""
@@ -197,25 +222,27 @@ class BotLoopGuard:
         if not self._settings().enabled:
             return
         if result.get("completed") is True and not result.get("failed") and not result.get("interrupted"):
-            self.release(conversation)
+            self.release(conversation, thread_id=thread_id)
         elif result.get("failure_reason") in _HOLDING_FAILURE_REASONS and result.get("failure_retryable") is not True:
             resets_at = result.get("failure_resets_at")
             if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
-                self.hold(conversation)
+                self.hold(conversation, thread_id=thread_id)
                 logger.info("Bot loop guard is holding %r after a %s failure: bot messages start no turn until a "
                             "human message arrives.", conversation, result.get("failure_reason"))
             elif (remaining := resets_at - time.time()) > 0:
-                self.hold(conversation, seconds=remaining)
+                self.hold(conversation, seconds=remaining, thread_id=thread_id)
                 logger.info("Bot loop guard is holding %r for %.0fs, until its %s limit resets.",
                             conversation, remaining, result.get("failure_reason"))
 
-    def hold(self, conversation: Hashable, *, seconds: float | None = None) -> None:
+    def hold(self, conversation: Hashable, *, seconds: float | None = None, thread_id: str | None = None) -> None:
         """A turn in ``conversation`` failed on billing or authentication: bot messages start no turn
         there until a human message or a succeeding turn (``release``) ends the hold, or, for a limit
         the provider says resets (``seconds``), until then. Without a reset time it never times out:
         a retry cannot succeed until someone fixes the account."""
-        if not self._settings().enabled:
+        settings = self._settings()
+        if not settings.enabled:
             return
+        conversation = _chain_key(conversation, thread_id, settings)
         with self._lock:
             now = self._clock()
             chain = self._chains.setdefault(conversation, _Chain())
@@ -223,20 +250,23 @@ class BotLoopGuard:
             chain.held_until = None if seconds is None else now + seconds
             chain.updated = now
 
-    def release(self, conversation: Hashable) -> None:
+    def release(self, conversation: Hashable, *, thread_id: str | None = None) -> None:
         """A turn in ``conversation`` succeeded, so the account works again: end any hold. A human
         message admitted while a failing turn still ran reset the chain before that failure held it."""
+        conversation = _chain_key(conversation, thread_id, self._settings())
         with self._lock:
             chain = self._chains.get(conversation)
             if chain is not None and chain.held:
                 del self._chains[conversation]
 
-    def note_reply(self, conversation: Hashable, recipient: str) -> None:
+    def note_reply(self, conversation: Hashable, recipient: str, *, thread_id: str | None = None) -> None:
         """Record that this bot's reply to bot ``recipient`` went out. Only a delivered reply makes the
         recipient's next message an answer to an answer: a message still waiting for its turn, or one
         the turn chose to leave unanswered, does not."""
-        if not self._settings().enabled:
+        settings = self._settings()
+        if not settings.enabled:
             return
+        conversation = _chain_key(conversation, thread_id, settings)
         with self._lock:
             chain = self._chains.get(conversation)
             if chain is not None:
