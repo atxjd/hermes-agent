@@ -993,11 +993,13 @@ def _render_background_block(background_processes: Optional[list[dict[str, Any]]
 def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
     reasoning_effort, retries) all apply. Returns the raw reply text."""
+    from hermes_cli.request_admission import goal_judge_options
+
     # See #35566.
     resp = call_llm(
         task="goal_judge",
         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-        temperature=0, max_tokens=_goal_judge_max_tokens(), timeout=timeout,
+        temperature=0, max_tokens=_goal_judge_max_tokens(), timeout=timeout, **goal_judge_options(),
     )
     try:
         return resp.choices[0].message.content or ""
@@ -1906,6 +1908,7 @@ class GoalManager:
             return "(no active goal)"
         return self._state.contract.render_block() if self._state.has_contract() else (
             "(no completion contract — set one with /goal draft <objective> or inline field: value lines)")
+
 
 __all__ = [
     "BLOCKED_VERDICTS",

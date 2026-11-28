@@ -5,7 +5,7 @@ turn, and the worker ends the loop itself through kanban_complete / kanban_block
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from hermes_cli.goals.manager import BLOCKED_VERDICTS, DEFAULT_MAX_TURNS, _truncate, judge_goal
 
@@ -48,6 +48,8 @@ _KANBAN_TERMINAL_STATUSES = {
 def run_kanban_goal_loop(
     *,
     task_id: str,
+    run_id: Optional[int] = None,
+    board_db: Optional[str] = None,
     goal_text: str,
     run_turn,
     task_status_fn,
@@ -108,7 +110,9 @@ def run_kanban_goal_loop(
         from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
         affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id}")
         try:
-            verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
+            from hermes_cli.request_admission import board_judge_scope
+            with board_judge_scope(task_id, run_id, board_db):
+                verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
         finally:
             if affinity_token is not None:
                 reset_affinity_scope(affinity_token)
