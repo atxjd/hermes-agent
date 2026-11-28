@@ -4742,6 +4742,38 @@ class BasePlatformAdapter(ABC):
         source.profile_route_rejected, source._rejected_route_profile = profile_route_rejected, rejected_profile
         return source
 
+    def _emit_message_gated(
+        self,
+        *,
+        gate: str,
+        reason: str,
+        chat_id: str = "",
+        thread_id: Any = None,
+        user_id: str = "",
+        team_id: str = "",
+        message_id: str = "",
+    ) -> None:
+        """Notify ``on_gateway_message_gated`` observers with metadata only (never message text)."""
+        try:
+            from hermes_cli.lifecycle import has_hook, invoke_hook
+
+            if not has_hook("on_gateway_message_gated"):
+                return
+            platform_val = self.platform.value if getattr(self, "platform", None) else ""
+            invoke_hook(
+                "on_gateway_message_gated",
+                platform=platform_val,
+                gate=gate,
+                reason=reason,
+                chat_id=chat_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                team_id=team_id,
+                message_id=message_id,
+            )
+        except Exception:
+            logger.debug("[%s] on_gateway_message_gated dispatch error", self.name, exc_info=True)
+
     @abstractmethod
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Get information about a chat/channel; dict with at least ``name``

@@ -4198,6 +4198,14 @@ class SlackAdapter(BasePlatformAdapter):
                 "[Slack] Ignoring thread reply without mention "
                 "(thread_require_mention=true): channel=%s thread_ts=%s", channel_id,
                 event_thread_ts)
+            self._emit_message_gated(
+                gate="thread_require_mention",
+                reason="unmentioned_thread_reply",
+                chat_id=channel_id,
+                thread_id=event_thread_ts,
+                user_id=user_id,
+                team_id=team_id,
+            )
             return False
         if free_channel:
             return True

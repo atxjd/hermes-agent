@@ -141,6 +141,11 @@ VALID_HOOKS: set[str] = {
     # auth/pairing and dispatch. Kwargs: event, gateway, session_store. Return {"action": "skip",
     # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; "allow"/None -> normal.
     "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
+    # resolve_bot_loop_guard: policy hook consulted before BotLoopGuard.chain_admit; return a dict
+    # (e.g. {"peer_mention": True}) to customize bot-to-bot exchange handling.
+    # on_gateway_message_gated: metadata-only observer fired when an inbound message is dropped by
+    # mention, thread, or bot-loop gates (kwargs: platform, gate, reason, chat_id, thread_id, user_id, ...).
+    "resolve_bot_loop_guard", "on_gateway_message_gated",
     # agent_loop_stopped: an agent turn was interrupted mid-run (/stop, or the running-agent
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
     # platform, reason, invalidation_reason. Return values are ignored.
