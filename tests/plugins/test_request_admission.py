@@ -51,3 +51,58 @@ def test_backend_exception_stops_transport(monkeypatch):
     monkeypatch.setattr(admission, "backend", lambda: SimpleNamespace(check_admission=fail))
     with pytest.raises(admission.AdmissionDenied):
         admission.admit_request({"model": "test"}, purpose="primary")
+
+
+
+def test_record_turn_usage_enforces_optional_budget_hook(monkeypatch):
+    seen = []
+    def hook(**payload):
+        seen.append(payload)
+        if payload["total_tokens"] > 1000:
+            return "turn_token_budget_exceeded"
+        return None
+    monkeypatch.setattr(admission, "backend", lambda: SimpleNamespace(record_turn_usage=hook))
+    admission.record_turn_usage(
+        session_id="s1", model="m1", provider="custom",
+        base_url="https://user:secret@example.org:9443/v1",
+        prompt_tokens=400, completion_tokens=100, total_tokens=500,
+    )
+    assert seen[-1]["base_url"] == "https://example.org:9443"
+    with pytest.raises(admission.AdmissionDenied) as excinfo:
+        admission.record_turn_usage(session_id="s1", total_tokens=1500)
+    assert excinfo.value.code == "turn_token_budget_exceeded"
+
+
+def test_check_kanban_mutation_and_clean_refusal_logging(monkeypatch):
+    monkeypatch.setattr(
+        admission,
+        "backend",
+        lambda: SimpleNamespace(check_kanban_mutation=lambda **kw: "canary_prohibited"),
+    )
+    with pytest.raises(admission.PolicyRefusedError) as excinfo:
+        admission.check_kanban_mutation("create_task", task_id="t_00000001")
+    assert excinfo.value.code == "canary_prohibited"
+    assert isinstance(excinfo.value, ValueError)
+
+
+def test_unrecoverable_cooldown_and_reset_after_grammar():
+    from agent.retry_utils import reset_delay_from_message, unrecoverable_cooldown_seconds
+
+    assert reset_delay_from_message("Service unavailable: reset after 2h 30m") == 9000.0
+    assert reset_delay_from_message("Pool exhausted reset after 1d 2h 5m 10s") == 93910.0
+    err_long = SimpleNamespace(response=None, body=None, message="Rate limit: reset after 4h")
+    err_short = SimpleNamespace(response=None, body=None, message="Rate limit: retry after 15s")
+    assert unrecoverable_cooldown_seconds(err_long, cap=600.0) == 14400.0
+    assert unrecoverable_cooldown_seconds(err_short, cap=600.0) is None
+
+
+def test_openai_connection_error_and_sse_504_timeout_classified_transient(monkeypatch):
+    import sys
+    from agent import chat_completion_helpers as cch
+
+    class FakeOpenAIConnErr(Exception):
+        pass
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(APIConnectionError=FakeOpenAIConnErr, APIError=Exception))
+    assert cch._openai_connection_error_types() == (FakeOpenAIConnErr,)
+    assert cch._is_sse_connection_error(Exception("Model provider timed out (HTTP 504)")) is True

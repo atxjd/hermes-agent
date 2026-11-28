@@ -19,6 +19,16 @@ class AdmissionDenied(BaseException):
         self.code = code
 
 
+class PolicyRefusedError(ValueError):
+    """Structured board or tool policy refusal reported without an internal traceback."""
+
+    is_policy_refusal = True
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
 @lru_cache(maxsize=1)
 def backend():
     manifest = Path(__file__).with_name("admission_backend.json")
@@ -131,3 +141,47 @@ def board_judge_scope(task_id, run_id=None, board_db=None):
         return policy.board_judge_scope(task_id, run_id, board_db)
     except Exception:
         raise AdmissionDenied() from None
+
+
+def record_turn_usage(*, session_id=None, model=None, provider=None, base_url=None,
+                      prompt_tokens=0, completion_tokens=0, total_tokens=0):
+    """Report completed API call token counts to an optional installation budget hook."""
+    policy = backend()
+    if policy is None:
+        return
+    hook = getattr(policy, "record_turn_usage", None)
+    if not callable(hook):
+        return
+    try:
+        verdict = hook(
+            session_id=session_id,
+            model=model,
+            provider=provider,
+            base_url=_origin(base_url),
+            prompt_tokens=int(prompt_tokens or 0),
+            completion_tokens=int(completion_tokens or 0),
+            total_tokens=int(total_tokens or 0),
+        )
+    except AdmissionDenied:
+        raise
+    except Exception:
+        raise AdmissionDenied() from None
+    if isinstance(verdict, str) and verdict:
+        raise AdmissionDenied(verdict)
+    if verdict is not None:
+        raise AdmissionDenied()
+
+
+def check_kanban_mutation(operation: str, *, board_path=None, task_id=None, proposed=None):
+    """Invoke an optional installation-owned Kanban mutation validator."""
+    policy = backend()
+    if policy is None:
+        return
+    hook = getattr(policy, "check_kanban_mutation", None)
+    if not callable(hook):
+        return
+    verdict = hook(operation=operation, board_path=board_path, task_id=task_id, proposed=proposed)
+    if isinstance(verdict, str) and verdict:
+        raise PolicyRefusedError(verdict)
+    if verdict is not None:
+        raise PolicyRefusedError("kanban_policy_denied")

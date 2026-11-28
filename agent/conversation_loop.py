@@ -61,7 +61,7 @@ from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
-from hermes_cli.request_admission import AdmissionDenied
+from hermes_cli.request_admission import AdmissionDenied, record_turn_usage
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
@@ -1759,6 +1759,20 @@ def _run_conversation_turn(
                 return _ri.result
             if _ri.action == "continue":
                 continue
+            _usage = getattr(getattr(s, "response", None), "usage", None)
+            if _usage is not None:
+                _pt = int(getattr(_usage, "prompt_tokens", 0) or 0)
+                _ct = int(getattr(_usage, "completion_tokens", 0) or 0)
+                _tt = int(getattr(_usage, "total_tokens", 0) or (_pt + _ct))
+                record_turn_usage(
+                    session_id=getattr(agent, "session_id", None),
+                    model=getattr(agent, "model", None),
+                    provider=getattr(agent, "provider", None),
+                    base_url=getattr(agent, "base_url", None),
+                    prompt_tokens=_pt,
+                    completion_tokens=_ct,
+                    total_tokens=_tt,
+                )
             _v = _run_phase(
                 run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
             )
