@@ -48,7 +48,7 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     # Fires inside the agent loop between a tool batch and the next model request.
     "on_steer_drained",
     # Fail-open consumer on every inbound gateway message: a hung plugin must not stall the profile.
-    "post_gateway_admission",
+    "post_gateway_admission", "on_gateway_message_gated",
     # Observer on every local session's commands, fired by the gateway (gateway/session_commands.py).
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
