@@ -1,10 +1,22 @@
-"""Non-streaming chat completions that still feed response headers to the credits capture."""
+"""Primary SDK request admission and non-streaming response-header capture."""
 
 from __future__ import annotations
 
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _admit_primary_sdk_request(agent, client, api_kwargs: dict, *, api_mode: str | None = None):
+    """Check the model and endpoint used by the physical SDK request."""
+    from hermes_cli.request_admission import admit_request
+
+    admit_request(
+        api_kwargs, purpose="primary", provider=getattr(agent, "provider", None),
+        api_mode=api_mode or getattr(agent, "api_mode", None),
+        base_url=getattr(client, "base_url", None) or getattr(agent, "base_url", None),
+        session_id=getattr(agent, "session_id", None),
+    )
 
 
 def _chat_completion_capturing_headers(agent, client, api_kwargs: dict):
@@ -20,6 +32,8 @@ def _chat_completion_capturing_headers(agent, client, api_kwargs: dict):
     captured only when the response itself is the usage-window kind. A capture failure never
     fails the turn.
     """
+    _admit_primary_sdk_request(agent, client, api_kwargs)
+
     # `is True`: a Mock agent's invented attribute is not a window plan.
     state = getattr(agent, "_credits_state", None)
     if getattr(agent, "provider", "") != "nous" or getattr(state, "is_usage_window", False) is not True:
