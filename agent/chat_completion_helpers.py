@@ -2351,7 +2351,7 @@ def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, u
 # connection like an httpx drop.
 _SSE_CONN_PHRASES = ("connection lost", "connection reset", "connection closed", "connection terminated",
     "network error", "network connection", "terminated", "peer closed", "broken pipe",
-    "upstream connect error")
+    "upstream connect error", "timed out (http 504)", "gateway timeout")
 
 
 def _rejects_stream_options(exc: BaseException) -> bool:
@@ -2383,6 +2383,11 @@ def _anthropic_connection_error_types() -> tuple:
     # (or lazy-install) it from inside an error handler.
     anthropic = sys.modules.get("anthropic")
     return (anthropic.APIConnectionError,) if anthropic is not None else ()
+
+
+def _openai_connection_error_types() -> tuple:
+    openai = sys.modules.get("openai")
+    return (openai.APIConnectionError,) if openai is not None and hasattr(openai, "APIConnectionError") else ()
 
 
 def _is_sse_connection_error(exc: BaseException) -> bool:
@@ -3521,7 +3526,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # anthropic.APIConnectionError: the Anthropic SDK wraps connect/read drops
         # (incl. stale-kill aborts) in its own type, not httpx's.
         _is_conn_err = isinstance(e, (_httpx.ConnectError, _httpx.ReadError, _httpx.RemoteProtocolError, ConnectionError,
-                                      *_anthropic_connection_error_types()))
+                                      *_anthropic_connection_error_types(), *_openai_connection_error_types()))
         _is_stream_parse_err = self.agent._is_provider_stream_parse_error(e)
         _is_empty_stream = isinstance(e, EmptyStreamError)
         _is_sse_conn_err = not _is_timeout and not _is_conn_err and _is_sse_connection_error(e)
