@@ -1975,9 +1975,13 @@ def _synthesize_ended_run(
 
 # --- Dependency resolution (todo -> ready) ---
 
+STICKY_BLOCK_KINDS: tuple[str, ...] = ("blocked", "block_loop_detected", "triage_blocked")
+
+
 def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
-    """True when the newest ``blocked``/``unblocked``/``gave_up`` event says the
-    block must wait for an operator: an explicit ``kanban_block`` (#28712), or a
+    """True when the newest sticky-block/``unblocked``/``gave_up`` event says the
+    block must wait for an operator: an explicit ``kanban_block`` (#28712), a
+    registered sticky block event (``STICKY_BLOCK_KINDS``), or a
     breaker trip ``_record_task_failure`` stamped ``sticky`` — the clean-exit
     protocol-violation budget or a systemic same-error wave. Those trip on a
     policy independent of ``consecutive_failures``, so ``recompute_ready``'s
@@ -1987,12 +1991,14 @@ def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
     so raising ``failure_limit`` or ``assign_task`` to a fresh profile still
     releases it; a task with no such event at all (direct DB edit) auto-recovers.
     """
+    kinds = (*STICKY_BLOCK_KINDS, "unblocked")
+    placeholders = ", ".join("?" for _ in kinds)
     row = conn.execute(
-        "SELECT kind FROM task_events "
-        "WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
-        "ORDER BY id DESC LIMIT 1", (task_id,),
+        f"SELECT kind FROM task_events WHERE task_id = ? AND kind IN ({placeholders}) "
+        "ORDER BY id DESC LIMIT 1",
+        (task_id, *kinds),
     ).fetchone()
-    if row and row["kind"] == "blocked":
+    if row and row["kind"] != "unblocked":
         return True
     trip = conn.execute(
         "SELECT payload FROM task_events "
