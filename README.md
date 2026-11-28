@@ -1,3 +1,20 @@
+# Hermes Agent extension fork
+
+For a first installation, start with [Hermes Agent from Nous Research](https://github.com/NousResearch/hermes-agent#quick-install). Nous Research maintains the original project, its releases, and its installation instructions.
+
+This fork is for plugin authors running multiple bots in shared conversations. An installation can supply its own rules for recognizing a request from a peer bot and observe why the gateway skipped a message. Keeping those decisions in plugins lets operators update their rules independently of Hermes.
+
+| When you need to… | What the fork adds |
+| --- | --- |
+| Let bots work in separate threads in the same channel | Set `gateway.bot_loop_guard.chain_scope` to `thread` to track each exchange separately. The default is `channel`. The channel-wide rate limit still applies. |
+| Recognize a direct request from another bot | A `resolve_bot_loop_guard` plugin can mark an explicit peer mention. Duplicate-message, hop-count, and rate limits still apply. |
+| Understand a skipped message | Subscribe to `on_gateway_message_gated` for bot-loop decisions and Slack thread replies skipped by the mention requirement. The plugin decides how to report the event. |
+| Keep blocked tasks from restarting prematurely | The task board preserves loop and triage blocks until an unblock event. |
+
+The `ext/v0.23.5` branch starts from [upstream v0.23.5](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.5). You supply the plugins and qualify them when you move to another release. For a standard installation, upstream provides the shorter maintenance path. The upstream project overview follows below.
+
+---
+
 <p align="center">
   <img src="assets/banner.png" alt="Hermes Agent" width="100%">
 </p>
