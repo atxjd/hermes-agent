@@ -47,8 +47,9 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
 KANBAN_SHOW_SCHEMA = _schema(
     "kanban_show",
     (
-        "Read a task's full state: body, assignee, parent handoffs, attempts, comments. "
-        "It also carries the title and recent events. Use this to (re)orient yourself before "
+        "Read a task's state: body, assignee, parent handoffs, recent attempts (last 10 by default), "
+        "recent comments (last 15 by default), title, and recent events. Pass ``all_comments=true`` "
+        "or ``all_runs=true`` if you need full history. Use this to (re)orient yourself before "
         "starting work, especially on retries. The response includes a "
         "pre-formatted ``worker_context`` string suitable for inclusion "
         "verbatim in your reasoning. Outside a dispatcher-spawned worker "
@@ -57,6 +58,14 @@ KANBAN_SHOW_SCHEMA = _schema(
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "all_comments": _prop(
+            "boolean",
+            "Return all comments instead of the most recent 15. Defaults to false.",
+        ),
+        "all_runs": _prop(
+            "boolean",
+            "Return all prior runs instead of the most recent 10. Defaults to false.",
+        ),
     },
     [],
 )

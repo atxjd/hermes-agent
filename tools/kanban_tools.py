@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 KANBAN_LIST_DEFAULT_LIMIT = 50
 KANBAN_LIST_MAX_LIMIT = 200
+KANBAN_SHOW_DEFAULT_COMMENTS = 15
+KANBAN_SHOW_DEFAULT_RUNS = 10
 
 
 # --- Gating ---
@@ -684,7 +686,7 @@ def inject_new_comments_from_env(agent: Any) -> bool:
 
 @_kanban_handler("kanban_show")
 def _handle_show(args: dict, **kw) -> str:
-    """Full task state: row, parents, children, comments, runs, last 50 events."""
+    """Task state: row, parents, children, recent comments/runs/events, worker_context."""
     tid = _default_task_id(args.get("task_id"))
     if not tid:
         # No dispatcher task in scope and no explicit id: the caller asked "what
@@ -697,8 +699,14 @@ def _handle_show(args: dict, **kw) -> str:
                 "task to show by default. Call kanban_list to see task ids on "
                 "the board, then kanban_show(task_id=<id>) for full state."),
         })
+    all_comments = _parse_bool_arg(args, "all_comments")
+    all_runs = _parse_bool_arg(args, "all_runs")
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
+        raw_comments = kb.list_comments(conn, tid)
+        shown_comments = raw_comments if all_comments else raw_comments[-KANBAN_SHOW_DEFAULT_COMMENTS:]
+        raw_runs = kb.list_runs(conn, tid)
+        shown_runs = raw_runs if all_runs else raw_runs[-KANBAN_SHOW_DEFAULT_RUNS:]
         return json.dumps({
             "task": _fields(task, _TASK_FIELDS),
             "parents": kb.parent_ids(conn, tid),
@@ -707,10 +715,14 @@ def _handle_show(args: dict, **kw) -> str:
             "unsatisfied_parents": [
                 {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
             "children": kb.child_ids(conn, tid),
-            "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
+            "comments": [_fields(c, _COMMENT_FIELDS) for c in shown_comments],
+            "comments_total": len(raw_comments),
+            "comments_truncated": len(raw_comments) > len(shown_comments),
             # Capped; full log via CLI.
             "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
-            "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
+            "runs": [_fields(r, _RUN_FIELDS) for r in shown_runs],
+            "runs_total": len(raw_runs),
+            "runs_truncated": len(raw_runs) > len(shown_runs),
             # Same string build_worker_context hands the dispatcher at spawn time.
             "worker_context": kb.build_worker_context(conn, tid)})
 

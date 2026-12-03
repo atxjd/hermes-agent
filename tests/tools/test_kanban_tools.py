@@ -1484,3 +1484,46 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+def test_show_caps_comments_and_runs_by_default_with_full_history_opt_in(worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    conn = kbc.connect()
+    try:
+        for idx in range(25):
+            kb.add_comment(conn, worker_env, "tester", f"note-{idx:02d}")
+        for idx in range(14):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, status, outcome, started_at, ended_at, summary) "
+                "VALUES (?, 'failed', 'failed', ?, ?, ?)",
+                (worker_env, 1000 + idx, 1001 + idx, f"attempt-{idx:02d}"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    default_out = json.loads(kt._handle_show({}))
+    assert len(default_out["comments"]) == kt.KANBAN_SHOW_DEFAULT_COMMENTS
+    assert default_out["comments"][0]["body"] == "note-10"
+    assert default_out["comments"][-1]["body"] == "note-24"
+    assert default_out["comments_total"] == 25
+    assert default_out["comments_truncated"] is True
+    assert len(default_out["runs"]) == kt.KANBAN_SHOW_DEFAULT_RUNS
+    assert default_out["runs_total"] == 15  # 1 active run from fixture + 14 inserted
+    assert default_out["runs_truncated"] is True
+
+    all_comments_out = json.loads(kt._handle_show({"all_comments": True}))
+    assert len(all_comments_out["comments"]) == 25
+    assert all_comments_out["comments"][0]["body"] == "note-00"
+    assert all_comments_out["comments_truncated"] is False
+    assert len(all_comments_out["runs"]) == kt.KANBAN_SHOW_DEFAULT_RUNS
+    assert all_comments_out["runs_truncated"] is True
+
+    all_runs_out = json.loads(kt._handle_show({"all_runs": True}))
+    assert len(all_runs_out["runs"]) == 15
+    assert all_runs_out["runs_truncated"] is False
+    assert len(all_runs_out["comments"]) == kt.KANBAN_SHOW_DEFAULT_COMMENTS
+    assert all_runs_out["comments_truncated"] is True
