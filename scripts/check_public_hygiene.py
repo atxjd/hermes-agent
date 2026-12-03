@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE_REF = os.environ.get("HYGIENE_BASE_REF", "v1.0.5")
+BASE_REF = os.environ.get("HYGIENE_BASE_REF", "v1.1.1")
 
 BLOCKED_TOKEN_SHA256 = frozenset({
     "7f454f487d0c3a02c9f79360c73f43eae07c82a5c1364922892de2376d1716bc",
