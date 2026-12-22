@@ -6,4 +6,8 @@
 import { showBootFailure } from './lib/boot-failure'
 import { bootRenderer } from './lib/ui-preferences/boot'
 
-void bootRenderer(() => import('./main')).catch(showBootFailure)
+if (new URLSearchParams(window.location?.search ?? '').get('screen') === '1') {
+  void import('./direct-screen').then(m => m.bootDirectScreen()).catch(showBootFailure)
+} else {
+  void bootRenderer(() => import('./main')).catch(showBootFailure)
+}

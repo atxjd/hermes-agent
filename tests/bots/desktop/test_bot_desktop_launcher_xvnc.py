@@ -48,3 +48,10 @@ def test_xvnc_never_sends_the_holders_clipboard_to_watchers(tmp_path):
     from bots.desktop.rfb_filter import _MAX_CUT_TEXT
     assert int(argv[argv.index("-MaxCutText") + 1]) == _MAX_CUT_TEXT, argv
     assert not os.path.exists(tmp_path / "rfb.sock")  # stub never bound it; nothing leaked
+
+
+def test_launcher_starts_vncconfig_nowin_inside_session_when_present():
+    """TigerVNC Xvnc needs vncconfig -nowin to expose incoming ClientCutText to X11 CLIPBOARD."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert 'command -v vncconfig >/dev/null 2>&1 && vncconfig -display "$DISPLAY" -nowin' in text
+
