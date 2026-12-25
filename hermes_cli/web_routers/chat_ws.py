@@ -709,6 +709,20 @@ async def _gateway_ws_in_process(ws: WebSocket) -> None:
         # every profile), so its socket may select any served sibling too.
         identity = {**identity, 'profile_scope': 'host'}
     ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
+    if not ticket_home and authority is not None:
+        # Token-authenticated and relayed WebSocket dials carry ``?profile=<name>`` without a
+        # profile-bound Webapp ticket; resolve named sibling profiles to their served authority
+        # so session-scoped RPCs without an explicit ``profile`` key stay on that profile.
+        from fastapi import HTTPException
+        from hermes_cli.web_server_profiles import _is_current_profile, _resolve_profile_dir
+
+        requested_profile = (ws.query_params.get("profile") or "").strip()
+        if not _is_current_profile(requested_profile) and requested_profile.lower() != "default":
+            try:
+                ticket_home = str(_resolve_profile_dir(requested_profile))
+            except HTTPException:
+                await ws.close(code=4403)
+                return
     served = authority
     if ticket_home and authority is None:
         # Only the gateway mints a profile-bound ticket, and it unbinds its authority while the
