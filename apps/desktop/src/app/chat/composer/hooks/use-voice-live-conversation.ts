@@ -110,7 +110,7 @@ interface VoiceLiveConversationOptions {
   beginSpokenLine?: () => null | VoiceSpokenLineSink
   /** `voice.max_spoken_words`: words of a result said before each pause on "Want me to keep
    *  going?" (0 or absent: no cap; a result past about 250 words still pauses once). */
-  maxSpokenWords?: number
+  maxSpokenWords?: () => number
   /** The unspoken reply; `turn`: only that admission's turn. */
   pendingResponse: (turn?: TurnWindow) => PendingVoiceResponse | null
   consumePendingResponse: (turn?: TurnWindow) => void
@@ -214,7 +214,7 @@ export function useVoiceLiveConversation({
   onStopWord,
   onSubmit,
   beginSpokenLine,
-  maxSpokenWords = 0,
+  maxSpokenWords,
   pendingResponse,
   consumePendingResponse,
   seedHistory,
@@ -1510,7 +1510,7 @@ export function useVoiceLiveConversation({
       // keep going?" (voice-reply-parts.ts), and a streaming one is held at that point until it is
       // whole. A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
       const text = stopped ? '' : response.text
-      const maxWords = latest.current.maxSpokenWords ?? 0
+      const maxWords = latest.current.maxSpokenWords?.() ?? 0
       const sentences = replyHandOff(text, { final, sealed: idleSettled }, final)
       const sayable = sentences.slice(0, sayableSentences(text, final, maxWords))
       const unsaid = ledger.unsaid(sayable)

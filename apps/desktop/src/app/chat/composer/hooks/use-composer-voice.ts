@@ -633,7 +633,7 @@ export function useComposerVoice({
     callOwner: () => callOwnerRef.current?.resolved ?? null,
     // The talked-to profile's voice.max_spoken_words (0: no cap): a result pauses on "Want me to
     // keep going?" before every that-many words.
-    maxSpokenWords: voiceLiveStatusFor(callOwnerRef.current?.resolved ?? null)?.maxSpokenWords ?? 0,
+    maxSpokenWords: () => voiceLiveStatusFor(callOwnerRef.current?.resolved ?? null)?.maxSpokenWords ?? 0,
     onInterrupt: onInterrupt && onCall(onInterrupt, undefined),
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
