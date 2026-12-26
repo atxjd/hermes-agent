@@ -19,6 +19,7 @@ import { ProgressCadence, VoiceFloor } from '@/lib/voice-live-floor'
 import { replyHandOff, replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
+import { isContinueReply, isDeclineReply, laterParts, NEXT_PART_PROMPT, SpokenParts } from '@/lib/voice-reply-parts'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { notify, notifyError } from '@/store/notifications'
@@ -325,6 +326,8 @@ export function useVoiceLiveConversation({
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
   const [handOffs] = useState(() => new LiveHandOffs()) // this request's hand-offs (live-voice-handoffs.ts)
+  // A long answer's parts not yet said: one per yes to "Want the next part?" (voice-reply-parts.ts).
+  const [replyParts] = useState(() => new SpokenParts())
   // The card asked aloud and the user's spoken answer to it: one tracker per call (start), so a
   // previous call's utterance numbers and pending answers never decide a newer call's words.
   const askedCardRef = useRef<LiveAskedCard | null>(null)
@@ -464,8 +467,9 @@ export function useVoiceLiveConversation({
   const forgetUnsaid = useCallback(() => {
     ledger.clear()
     handOffs.clear()
+    replyParts.clear()
     sessionRef.current?.dropQueuedSpeech?.()
-  }, [handOffs, ledger])
+  }, [handOffs, ledger, replyParts])
 
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
@@ -689,6 +693,7 @@ export function useVoiceLiveConversation({
     taskInCallRef.current = false
     // A new call: no reply state of an earlier one is retried or counted as heard.
     handOffs.clear()
+    replyParts.clear()
 
     /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
      *  over). Its correction row goes into the chat as it is sent (flagged spoken), and only what
@@ -833,6 +838,22 @@ export function useVoiceLiveConversation({
       return answered
     }
 
+    /** The user said yes to "Want the next part?": the next part of the long answer, said word for
+     *  word with no Hermes turn (the same yes heard twice says nothing the second time). */
+    const sayNextPart = (delegationId: null | string) => {
+      const live = sessionRef.current
+
+      if (!live) {
+        return
+      }
+
+      const utterance = replyParts.take(Date.now())
+
+      if (utterance) {
+        live.speak(delegationId, utterance)
+      }
+    }
+
     /** A status question about this call's task ("how far along are you?") is the voice's to answer
      *  from the task's state, never a Hermes turn: one would interrupt the task, or answer it a second
      *  time once it is done. An answer that finished while the user asked is still said, once, when
@@ -941,6 +962,15 @@ export function useVoiceLiveConversation({
 
           void askedCard.claim(utteranceIdRef.current, utterance)
 
+          // "Want the next part?" answered: a yes says the next part verbatim (no Hermes turn), a
+          // no drops the rest. Anything else leaves the parts to its own hand-off.
+          if (replyParts.pending) {
+            if (isContinueReply(utterance)) {
+              sayNextPart(replyParts.delegationId)
+            } else if (isDeclineReply(utterance)) {
+              replyParts.clear()
+            }
+          }
           if (isVoiceStopCommand(utterance)) {
             stopTimerRef.current = window.setTimeout(() => {
               stopTimerRef.current = null
@@ -1028,6 +1058,18 @@ export function useVoiceLiveConversation({
 
         const generation = ++delegationGenRef.current
 
+        // The voice handed off the user's yes to "Want the next part?" ("next part"): the next part
+        // is said verbatim under this hand-off, no Hermes turn (the same yes again says nothing).
+        if (
+          options?.action !== 'cancel' &&
+          replyParts.answers(Date.now()) &&
+          (isContinueReply(heardPrompt) || isContinueReply(options?.request ?? ''))
+        ) {
+          delegatedThroughRef.current = heard.through
+          sayNextPart(delegationId)
+
+          return
+        }
         if (options?.action === 'cancel') {
           cancelEpochRef.current += 1
           // "Cancel that" is taken: it never opens the next request.
@@ -1326,6 +1368,7 @@ export function useVoiceLiveConversation({
     levelStore,
     micFeed,
     refreshStatus,
+    replyParts,
     setDelegation,
     spokenLines,
     unheardFinishedAnswer,
@@ -1467,7 +1510,14 @@ export function useVoiceLiveConversation({
         return false
       }
 
-      if (capped.ask) {
+      // A long answer is a dialogue: the rest is said a part per yes, each part an exact slice of
+      // the reply (its closing question included), and the whole answer stays in the chat.
+      const parts = capped.cut ? laterParts(response.text, capped.text) : []
+
+      if (parts.length > 0) {
+        replyParts.hold(delegationId, parts)
+        session.speak(delegationId, NEXT_PART_PROMPT)
+      } else if (capped.ask) {
         // The reply asks the user something: said word for word and last, never left to a summary.
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
         session.speak(delegationId, cutReplyClosing(capped, pointer))
@@ -1608,6 +1658,7 @@ export function useVoiceLiveConversation({
     promoteStarted,
     pruneStarts,
     refreshStatus,
+    replyParts,
     setDelegation,
     stillOwns,
     status

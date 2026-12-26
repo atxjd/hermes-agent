@@ -1753,6 +1753,81 @@ describe('Live voice while Hermes works', () => {
     ])
   })
 
+  it('a long answer is a dialogue: its start, "Want the next part?", and each later part only after a yes', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+    const body = Array.from(
+      { length: 16 },
+      (_, i) => `Option ${'abcdefghijklmnop'[i]} has a quiet room with good light and a short walk to the station.`
+    )
+    const raw = [...body, 'Which one would you like?'].join(' ')
+
+    await wait(5_000)
+    turn.reply = voiceReply(false, ['a1', raw])
+    hook.rerender({ busy: false })
+    await wait(2_000)
+
+    const said = () => session.speak.mock.calls.map(([, text]) => String(text))
+    const first = said().join(' ')
+    expect(first.endsWith('Want the next part?')).toBe(true)
+    expect(first).not.toContain('full answer is in the chat')
+    expect(session.wrapUp).not.toHaveBeenCalled()
+    const before = said().length
+
+    // Nothing more until the user answers.
+    await wait(20_000)
+    expect(said()).toHaveLength(before)
+
+    const yes = () => {
+      act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'Yes.' }))
+    }
+    yes()
+    await wait(2_000)
+    expect(said()).toHaveLength(before + 1)
+    // The same yes handed off by the voice right after is not a skip, and not a Hermes turn.
+    await act(async () => {
+      await handlers.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'Yes.' }], { request: 'next part' })
+    })
+    expect(said()).toHaveLength(before + 1)
+
+    for (let i = 0; i < 6 && said().at(-1)?.endsWith('Want the next part?'); i++) {
+      await wait(7_000)
+      yes()
+      await wait(2_000)
+    }
+
+    const last = said().at(-1) ?? ''
+    expect(last.startsWith('Last part.')).toBe(true)
+    expect(last.endsWith('Which one would you like?')).toBe(true)
+
+    // Every sentence of the reply was said exactly once.
+    const spoken = said()
+      .join(' ')
+      .replace(/Want the next part\?|Last part\./g, ' ')
+    for (const sentence of [...body, 'Which one would you like?']) {
+      expect(spoken.split(sentence).length - 1).toBe(1)
+    }
+  })
+
+  it('a no, or a new request, drops the rest of a long answer', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+    const raw = Array.from({ length: 16 }, (_, i) => `Fact ${'abcdefghijklmnop'[i]} is that the river runs fast in early spring here.`).join(' ')
+
+    await wait(5_000)
+    turn.reply = voiceReply(false, ['a1', raw])
+    hook.rerender({ busy: false })
+    await wait(2_000)
+    const before = session.speak.mock.calls.length
+
+    act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'No thanks.' }))
+    await wait(2_000)
+    act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'Yes.' }))
+    await wait(2_000)
+
+    expect(session.speak.mock.calls).toHaveLength(before)
+  })
+
   it('a long list answer: the intro and first item are spoken, then the voice closes it and points to the chat', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { hook, session, wait } = await delegating(turn)
