@@ -2761,7 +2761,6 @@
     "notifications.voice.autoFallback",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",
-    "notifications.voice.fullAnswerInChat",
     "notifications.voice.liveCallAgain",
     "notifications.voice.liveDelegationFailed",
     "notifications.voice.liveEnded",

@@ -54,7 +54,6 @@ const transport = vi.hoisted(() => ({
     progress: ReturnType<typeof vi.fn>
     speak: ReturnType<typeof vi.fn>
     think: ReturnType<typeof vi.fn>
-    wrapUp: ReturnType<typeof vi.fn>
   }[]
 }))
 
@@ -73,7 +72,6 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       setMuted = vi.fn()
       speak = vi.fn()
       think = vi.fn()
-      wrapUp = vi.fn()
 
       contextWindow = () => transport.context
 
@@ -102,7 +100,6 @@ vi.mock('@/lib/gemini-live', () => ({
     setMuted = vi.fn()
     speak = vi.fn()
     think = vi.fn()
-    wrapUp = vi.fn()
     contextWindow = () => transport.context
 
     constructor(handlers: VoiceLiveHandlers) {
@@ -129,7 +126,6 @@ vi.mock('@/lib/realtime-socket-live', () => ({
     setMuted = vi.fn()
     speak = vi.fn()
     think = vi.fn()
-    wrapUp = vi.fn()
     contextWindow = () => transport.context
     userWordsSettled = () => transport.socketWordsSettled
 
@@ -1775,7 +1771,6 @@ describe('Live voice while Hermes works', () => {
     expect(said().at(-1)).toBe(KEEP_GOING_PROMPT)
     expect(first).not.toContain('full answer is in the chat')
     expect(first).not.toContain('Which one would you like?')
-    expect(session.wrapUp).not.toHaveBeenCalled()
     const before = said().length
 
     // Nothing more until the user answers.
@@ -1836,7 +1831,6 @@ describe('Live voice while Hermes works', () => {
     expect(said).toContain('Big Agnes at 449 dollars.')
     expect(said).toContain('Nemo Dagger at 399 dollars.')
     expect(said).not.toContain(KEEP_GOING_PROMPT)
-    expect(session.wrapUp).not.toHaveBeenCalled()
   })
 
   it('an answer that asks the user to pick is said whole and ends on its question, word for word', async () => {
@@ -1860,7 +1854,6 @@ describe('Live voice while Hermes works', () => {
     }
     expect(said).not.toContain('full answer is in the chat')
     expect(said.endsWith('Which one would you like to choose?')).toBe(true)
-    expect(session.wrapUp).not.toHaveBeenCalled()
   })
 
   it('a clarify the turn blocks on is asked aloud once, and "the second one" answers it instead of starting a task', async () => {

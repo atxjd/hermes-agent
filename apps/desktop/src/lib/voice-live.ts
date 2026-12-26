@@ -194,7 +194,7 @@ export interface LiveTranscriptFragment {
   /** The vendor's conversation item the words belong to (one spoken reply, one transcribed user
    *  turn), when it names one. GPT-Live's transcript has no item ids. */
   item?: string
-  /** The voice is reading out text Hermes handed it (`speak`, `wrapUp`): Hermes' answer, a card's
+  /** The voice is reading out text Hermes handed it (`speak`): Hermes' answer, a card's
    *  question, already shown in the chat. Absent on the voice's own words. */
   relayed?: true
 }
@@ -219,8 +219,6 @@ export interface VoiceLiveTransport {
   speak(delegationId: null | string, content: string): number | void
   /** Say one short "still working" line now, from the latest status note (null: none yet). */
   progress(delegationId: null | string, note: null | string): void
-  /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
-  wrapUp(delegationId: null | string, fullAnswer: string, remainingItems: number): void
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
@@ -407,24 +405,6 @@ export function progressInstruction(note: null | string): string {
     'Tell the user in one short first-person sentence what you are doing now, from that status only ' +
     '(such as "Still on it, checking prices on the last two now."). Never say any part is done, added ' +
     'or ready, do not guess the result and do not call a tool.'
-  )
-}
-
-/** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
-export function wrapUpLine(remainingItems: number): string {
-  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
-
-  return `${more}; the full answer is in the chat.`
-}
-
-/** What a model-voiced engine is told to close a long answer whose start it already said. */
-export function wrapUpInstruction(fullAnswer: string, remainingItems: number): string {
-  return (
-    "You have just said the start of Hermes' answer; the whole answer is shown in the chat. In at most " +
-    'two short sentences, without repeating what was said, tell the user what else it covers' +
-    (remainingItems > 0 ? ` (${remainingItems} more items)` : '') +
-    ' and that the full answer is in the chat. Keep every number exact. Do not call a tool. ' +
-    `Full answer: ${fullAnswer.slice(0, APPEND_CHAR_LIMIT)}`
   )
 }
 
@@ -1057,10 +1037,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   progress(delegationId: null | string, note: null | string): void {
     this.relaying = false
     this.appendThinking(delegationId, appendText(progressInstruction(note)))
-  }
-
-  wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {
-    this.speak(delegationId, wrapUpLine(remainingItems))
   }
 
   /** Steer the live persona mid-conversation (session-wide). */

@@ -32,7 +32,6 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       setMuted = vi.fn()
       speak = vi.fn()
       think = vi.fn()
-      wrapUp = vi.fn()
       contextWindow = () => transport.context
 
       constructor(handlers: VoiceLiveHandlers) {

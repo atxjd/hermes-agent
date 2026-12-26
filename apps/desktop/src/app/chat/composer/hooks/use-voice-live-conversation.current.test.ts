@@ -30,7 +30,6 @@ vi.mock('@/lib/voice-live', async importOriginal => {
         transport.spoken.push(text)
       })
       think = vi.fn()
-      wrapUp = vi.fn()
 
       contextWindow = () => []
 

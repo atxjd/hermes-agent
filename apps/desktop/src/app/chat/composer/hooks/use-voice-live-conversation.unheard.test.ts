@@ -31,7 +31,6 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       // Like the GPT-Live transport, each hand-off gets an id its reading is reported by.
       speak = vi.fn(() => ++transport.handOffs)
       think = vi.fn()
-      wrapUp = vi.fn()
 
       contextWindow = () => []
 

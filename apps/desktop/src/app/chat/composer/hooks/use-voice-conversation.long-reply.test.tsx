@@ -34,8 +34,7 @@ vi.mock('@/i18n', () => ({
         voice: {
           ackCode: 'Working on it.',
           ackDefault: 'One moment.',
-          ackWeb: 'Checking that now.',
-          fullAnswerInChat: 'The full answer is in the chat.'
+          ackWeb: 'Checking that now.'
         }
       }
     }

@@ -33,7 +33,6 @@ export const geminiLiveMock = () => ({
     setMuted = vi.fn()
     speak = vi.fn((id: null | string, text: string) => transport.speak.push([id, text]))
     think = vi.fn((id: null | string, text: string) => transport.notes.push([id, text]))
-    wrapUp = vi.fn()
     contextWindow = () => []
 
     constructor(handlers: VoiceLiveHandlers) {
@@ -69,7 +68,6 @@ export const voiceLiveMock = async (importOriginal: () => Promise<unknown>) => {
       sessionId: null | string = null
       setMuted = vi.fn()
       think = vi.fn((id: null | string, text: string) => transport.notes.push([id, text]))
-      wrapUp = vi.fn()
       contextWindow = () => []
       private readonly commentary: InstanceType<typeof LiveCommentaryQueue>
 

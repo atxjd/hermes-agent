@@ -548,7 +548,6 @@ export const deOverrides = {
       ackWeb: 'Ich sehe gleich nach.',
       promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
       promptChoices: list => `Deine Optionen: ${list}.`,
-      fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
       progressCode: 'Ich bin noch dran und gehe die Details durch.',
       progressCodeLater: 'Ich arbeite noch und setze alles zusammen.',
       progressDefault: 'Ich arbeite noch daran.',

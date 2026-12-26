@@ -19,8 +19,7 @@ import {
   progressInstruction,
   transcriptWindow,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport,
-  wrapUpInstruction
+  type VoiceLiveTransport
 } from './voice-live'
 import { takeLiveGrant } from './voice-live-grant'
 
@@ -594,11 +593,6 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   progress(_delegationId: null | string, note: null | string): void {
     this.ask(progressInstruction(note), 'progress')
-  }
-
-  /** The close of a long answer, in the voice's words but restating Hermes' answer. */
-  wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    this.ask(wrapUpInstruction(fullAnswer, remainingItems), 'close')
   }
 
   /** Steer the voice to answer now (e.g. "Respond now to what they said."). */

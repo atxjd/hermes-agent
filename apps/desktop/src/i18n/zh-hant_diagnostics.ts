@@ -84,7 +84,6 @@ export const zhHantDiagnostics = {
       ackWeb: '我這就查一下。',
       promptApproval: what => `Hermes 想要${what}。要繼續嗎？請說是或否。`,
       promptChoices: list => `選項：${list}。`,
-      fullAnswerInChat: '完整回答在聊天裡。',
       progressCode: '還在處理，正在看細節。',
       progressCodeLater: '還在處理，正在整理到一起。',
       progressDefault: '還在處理。',

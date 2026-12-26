@@ -10,8 +10,7 @@ import {
   progressInstruction,
   transcriptWindow,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport,
-  wrapUpInstruction
+  type VoiceLiveTransport
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
@@ -1422,13 +1421,6 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         }
       })
     }
-  }
-
-  /** The close of a long answer, in Gemini's words but restating Hermes' answer. */
-  wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    const text = wrapUpInstruction(fullAnswer, remainingItems).replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
-
-    this.queueNotice(`[System] ${text}`, true, false, true)
   }
 
   /** Steer Gemini mid-conversation (e.g. "The user has finished speaking. Respond now."). */
