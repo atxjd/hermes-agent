@@ -9,8 +9,14 @@ the engine's persona promises. It is the Python twin of the Desktop renderer's d
 
 * A tool call is answered at once (``{"status": "working"}``); the voice gets a turn to restate
   the task only when it handed off without a word.
-* A finished turn is spoken verbatim (cleaned for speech and cut when long), then the voice gets a
-  silent note that the task is done and what it said, so "how far along?" is answered honestly.
+* A finished turn is spoken verbatim (cleaned for speech), then the voice gets a silent note that
+  the task is done and what it said, so "how far along?" is answered honestly.
+* A long result is a dialogue, not a cut: it is split at sentence breaks into parts of about
+  ``SPOKEN_PART_WORDS`` words, each an exact slice of the cleaned reply. A part with more to come
+  ends on ``NEXT_PART_PROMPT``; the next part is said, verbatim and with no new Hermes turn, only
+  when the user answers yes (``on_user_transcript``, or a hand-off whose request is just that
+  yes). The last part opens with ``LAST_PART_LEAD``. A new task, a steer, a cancel or a no drops
+  the parts not yet said; the whole reply stays in the surface's chat transcript.
 * Tool progress reaches the voice as silent status notes, never as spoken lines.
 
 From Jaaneek's supervisor controller in #163685, moved onto the shared hand-off tools.
@@ -37,12 +43,31 @@ _TOOL_ARGUMENT = {name: next(iter(args), None) for name, _description, args in L
 # before it is dropped; rules out the enqueue → run window.
 STALE_TASK_MIN_AGE_S = 30.0
 STATUS_NOTE_INTERVAL_S = 12.0
-# Spoken replies are cut only once they run well past this (a short list plus a question is
-# spoken whole); the cut keeps about SPOKEN_KEEP_WORDS and the question the reply ends on.
+# A reply of up to SPOKEN_WORD_CAP words is spoken whole (a short list plus a question); a longer
+# one is spoken as parts of about SPOKEN_PART_WORDS words, split at sentence breaks, the next part
+# only after the user says yes. No part runs past SPOKEN_WORD_CAP.
 SPOKEN_WORD_CAP = 90
-SPOKEN_KEEP_WORDS = 60
-FULL_ANSWER_POINTER = "The full answer is in the chat."
-_SENTENCE = re.compile(r"[^.!?\n]+(?:[.!?]+|\n+|$)")
+SPOKEN_PART_WORDS = 60
+NEXT_PART_PROMPT = "Want the next part?"
+LAST_PART_LEAD = "Last part."
+# A second yes this soon after a part started is the same yes heard twice (the transcript and the
+# voice model's own hand-off of it), never a request for the part after: a part takes longer.
+CONTINUE_DEDUPE_S = 6.0
+_SENTENCE = re.compile(r"[^.!?\n]+(?:[.!?]+[\"')\]]*|\n+|$)")
+_CLAUSE_END = re.compile(r"[,;:]$")
+# The user's whole answer to NEXT_PART_PROMPT, word by word: a yes holds one _CONTINUE word and
+# nothing outside _CONTINUE_FILLER; a no holds one _DECLINE word and nothing outside _DECLINE_FILLER.
+_CONTINUE = frozenset({"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "next", "continue", "more",
+                       "go", "keep", "proceed"})
+_CONTINUE_FILLER = frozenset({"please", "on", "ahead", "going", "part", "the", "with", "it", "and",
+                              "hermes", "hey", "tell", "me", "sounds", "good", "do", "a", "one"})
+_DECLINE = frozenset({"no", "nope", "nah", "stop", "enough", "skip"})
+_DECLINE_FILLER = frozenset({"thanks", "thank", "you", "that's", "thats", "that", "is", "it", "hermes",
+                             "hey", "fine", "i'm", "im", "good", "please", "need", "don't", "dont", "i"})
+# A hand-off the voice model made of that yes ("Continue with the next part."): short, and about
+# the rest of the answer rather than new work.
+_NEXT_PART_REQUEST = re.compile(r"\b(next part|the rest|rest of (it|the)|keep going|go on|continue)\b", re.I)
+_NEXT_PART_REQUEST_MAX_WORDS = 10
 
 
 class TurnRunner(Protocol):
@@ -64,29 +89,96 @@ class TurnRunner(Protocol):
         """Drop queued, not-yet-started turns submitted with any of ``texts``."""
 
 
-def spoken_reply(text: str) -> str:
-    """Hermes' reply as the voice says it: markdown removed by the spoken-text cleaner, and past
-    ``SPOKEN_WORD_CAP`` words cut to its opening sentences plus a pointer to the chat, still
-    ending on the question the reply asks the user."""
+def _speech_text(text: str) -> str:
+    """Hermes' reply as the voice says it: markdown and non-spoken blocks removed, whitespace
+    collapsed."""
     # Markdown and non-spoken blocks only: the identifier pass of ``prepare_spoken_text`` drops
     # file names and paths, and a spoken result must keep every fact it states.
     from speech.synthesis.text_normalize import strip_markdown_for_tts, strip_nonspoken_blocks
 
-    spoken = " ".join(strip_markdown_for_tts(strip_nonspoken_blocks(text or "")).split())
+    return " ".join(strip_markdown_for_tts(strip_nonspoken_blocks(text or "")).split())
+
+
+def _split_long_sentence(sentence: str) -> list[str]:
+    """One sentence past ``SPOKEN_WORD_CAP`` words (a long list) in pieces of about
+    ``SPOKEN_PART_WORDS``, each ending at a clause break (comma, semicolon, colon) when one falls
+    in the piece's back third."""
+    words = sentence.split()
+    pieces: list[str] = []
+    while len(words) > SPOKEN_WORD_CAP:
+        cut = SPOKEN_PART_WORDS
+        for k in range(SPOKEN_PART_WORDS, SPOKEN_PART_WORDS * 2 // 3, -1):
+            if _CLAUSE_END.search(words[k - 1]):
+                cut = k
+                break
+        pieces.append(" ".join(words[:cut]))
+        words = words[cut:]
+    pieces.append(" ".join(words))
+    return pieces
+
+
+def spoken_parts(text: str) -> list[str]:
+    """Hermes' reply as the parts the voice says, in order: one part when it has at most
+    ``SPOKEN_WORD_CAP`` spoken words, else sentence-aligned parts of about ``SPOKEN_PART_WORDS``.
+    The parts are exact slices: ``" ".join(parts)`` is the cleaned reply, word for word."""
+    spoken = _speech_text(text)
     if len(spoken.split()) <= SPOKEN_WORD_CAP:
-        return spoken
-    sentences = [s.strip() for s in _SENTENCE.findall(spoken) if s.strip()]
-    kept: list[str] = []
-    for sentence in sentences:
-        if len(" ".join(kept).split()) + len(sentence.split()) > SPOKEN_KEEP_WORDS:
-            if not kept:  # one run-on sentence (a long list): keep its opening words
-                kept.append(" ".join(sentence.split()[:SPOKEN_KEEP_WORDS]).rstrip(",;:") + "…")
-            break
-        kept.append(sentence)
-    tail = [FULL_ANSWER_POINTER]
-    if sentences and sentences[-1].endswith("?") and sentences[-1] not in kept:
-        tail.append(sentences[-1])
-    return " ".join(kept + tail)
+        return [spoken] if spoken else []
+    units: list[str] = []
+    for sentence in (s.strip() for s in _SENTENCE.findall(spoken)):
+        if sentence:
+            units.extend(_split_long_sentence(sentence))
+    parts: list[list[str]] = [[]]
+    for unit in units:
+        current = parts[-1]
+        if current and len(" ".join(current).split()) + len(unit.split()) > SPOKEN_PART_WORDS:
+            parts.append([unit])
+        else:
+            current.append(unit)
+    joined = [" ".join(part) for part in parts]
+    # A short tail is not worth its own yes: it joins the part before while the two fit the cap.
+    if (len(joined) > 1 and len(joined[-1].split()) < SPOKEN_PART_WORDS // 2
+            and len(joined[-2].split()) + len(joined[-1].split()) <= SPOKEN_WORD_CAP):
+        joined[-2:] = [f"{joined[-2]} {joined[-1]}"]
+    if " ".join(joined).split() != spoken.split():  # never say a word twice or drop one
+        logger.warning("spoken parts lost the reply's words; speaking it whole")
+        return [spoken]
+    return joined
+
+
+def spoken_utterance(part: str, index: int, total: int) -> str:
+    """What the voice says for part ``index`` (0-based) of ``total``: the part itself, verbatim,
+    ending on the next-part question while more remain, opened by the last-part lead on the last."""
+    if total <= 1:
+        return part
+    if index >= total - 1:
+        return f"{LAST_PART_LEAD} {part}"
+    return f"{part} {NEXT_PART_PROMPT}"
+
+
+def spoken_reply(text: str) -> str:
+    """The first thing the voice says for Hermes' reply: the whole reply when short, else its
+    first part ending on ``NEXT_PART_PROMPT``."""
+    parts = spoken_parts(text)
+    return spoken_utterance(parts[0], 0, len(parts)) if parts else ""
+
+
+def _answer_words(transcript: str) -> list[str]:
+    return re.sub(r"[^a-z' ]+", " ", (transcript or "").lower().replace("\u2019", "'")).split()
+
+
+def is_continue_reply(transcript: str) -> bool:
+    """True when the user's whole utterance is a yes to ``NEXT_PART_PROMPT`` (yes, next, go on)."""
+    words = _answer_words(transcript)
+    return (0 < len(words) <= 6 and any(w in _CONTINUE for w in words)
+            and all(w in _CONTINUE or w in _CONTINUE_FILLER for w in words))
+
+
+def is_decline_reply(transcript: str) -> bool:
+    """True when the user's whole utterance is a no to ``NEXT_PART_PROMPT``."""
+    words = _answer_words(transcript)
+    return (0 < len(words) <= 6 and any(w in _DECLINE for w in words)
+            and all(w in _DECLINE or w in _DECLINE_FILLER for w in words))
 
 
 def _owns_turn_text(task: str, message: str) -> bool:
@@ -114,6 +206,11 @@ class LiveDelegationController:
         self._on_event = on_event
         self._task: Optional[_Task] = None
         self._last_status = 0.0
+        # A long result's parts (``spoken_parts``) and the index of the next one to say: the
+        # remainder is said a part at a time, each only after the user's yes.
+        self._parts: list[str] = []
+        self._next_part = 0
+        self._last_continue = 0.0
         # Calls arrive on the session's receive thread, completions on the surface's turn thread;
         # the lock keeps a failed steer's revert from clobbering a task that replaced it.
         self._lock = threading.Lock()
@@ -129,16 +226,89 @@ class LiveDelegationController:
         task = self._task
         return task is not None and not task.cancelled
 
+    @property
+    def parts_pending(self) -> bool:
+        """True while a long result has parts not yet said (the voice asked "want the next part?")."""
+        return self._next_part < len(self._parts)
+
     def reset(self) -> None:
         with self._lock:
             self._task = None
+            self._clear_parts()
 
     def fail_active_consult(self, reason: str) -> None:
         """Drop the running task (session restart) and tell the voice it is gone."""
         with self._lock:
             task, self._task = self._task, None
+            self._clear_parts()
         if task is not None and not task.cancelled and self._session.alive:
             self._session.system_note(f"Status (do not read out): {reason}")
+
+    def _clear_parts(self) -> None:
+        """Drop the parts of the last result not yet said. Caller holds the lock."""
+        self._parts, self._next_part = [], 0
+
+    def _say_next_part(self) -> bool:
+        """Say the next part of the result verbatim (no Hermes turn). Caller holds the lock."""
+        if not self.parts_pending:
+            return False
+        index, total = self._next_part, len(self._parts)
+        spoken = spoken_utterance(self._parts[index], index, total)
+        if not self._session.speak_verbatim(spoken):
+            self._clear_parts()
+            return False
+        self._next_part += 1
+        self._last_continue = time.monotonic()
+        if self.parts_pending:
+            lead = "the task is finished and its result is long, so " if index == 0 else ""
+            note = (f"Status (do not read out): {lead}part {index + 1} of {total} of the result was just "
+                    f"said to the user, ending on \"{NEXT_PART_PROMPT}\". If they say yes, the next part "
+                    f"is said for you: call {ASK_TOOL} with \"next part\" and say nothing else. If they "
+                    f"say no, say \"Okay.\": {spoken[:600]}")
+        else:
+            self._clear_parts()
+            note = (f"Status (do not read out): the last part ({index + 1} of {total}) of the result was "
+                    f"just said to the user; the whole result has now been said: {spoken[:600]}")
+        self._session.system_note(note)
+        self._emit("part", f"{index + 1}/{total}")
+        return True
+
+    def _is_continue_request(self, text: str) -> bool:
+        """A hand-off's text that only asks for the rest of the result being said, while parts
+        remain or just after the last one (the same yes, heard through the transcript first)."""
+        if not (self.parts_pending or time.monotonic() - self._last_continue < CONTINUE_DEDUPE_S):
+            return False
+        text = text or ""
+        return is_continue_reply(text) or (len(text.split()) <= _NEXT_PART_REQUEST_MAX_WORDS
+                                           and bool(_NEXT_PART_REQUEST.search(text)))
+
+    def continue_reply(self) -> bool:
+        """Say the next part of a long result now (the user said yes). True when one was said."""
+        with self._lock:
+            return self._continue_locked()
+
+    def _continue_locked(self) -> bool:
+        if not self.parts_pending:
+            return False
+        if time.monotonic() - self._last_continue < CONTINUE_DEDUPE_S:
+            return True  # the same yes, heard again (its transcript and its hand-off)
+        return self._say_next_part()
+
+    def on_user_transcript(self, transcript: str) -> bool:
+        """The user's finished utterance. While a long result waits on "want the next part?", a yes
+        says the next part and a no drops the rest; True when the utterance was that answer. Any
+        other utterance leaves the parts alone: a new request or a steer clears them through its
+        own hand-off."""
+        with self._lock:
+            if not self.parts_pending:
+                return False
+            if is_continue_reply(transcript):
+                return self._continue_locked()
+            if is_decline_reply(transcript):
+                self._clear_parts()
+                self._emit("parts-declined", "")
+                return True
+            return False
 
     def _emit(self, kind: str, text: str) -> None:
         if self._on_event is not None:
@@ -173,6 +343,12 @@ class LiveDelegationController:
         if not request:
             self._session.send_function_output(call_id, {"error": "No request provided."})
             return
+        if self._is_continue_request(request):
+            # The voice handed off the user's yes to "want the next part?": no new Hermes turn.
+            self._session.send_function_output(call_id, {"status": "said"}, respond=False)
+            self._continue_locked()
+            return
+        self._clear_parts()  # a new task: the old result's unsaid parts are dropped
         self._drop_stale_task()
         if self.consult_active:
             self._session.send_function_output(call_id, {
@@ -197,6 +373,11 @@ class LiveDelegationController:
         if not message:
             self._session.send_function_output(call_id, {"error": "No change provided."})
             return
+        if self._is_continue_request(message):
+            self._session.send_function_output(call_id, {"status": "said"}, respond=False)
+            self._continue_locked()
+            return
+        self._clear_parts()
         task = self._task if self.consult_active else None
         if task is None:
             self._session.send_function_output(call_id, {"error": "No task is running; call ask_hermes to start one."})
@@ -219,7 +400,8 @@ class LiveDelegationController:
         """Caller holds the lock. The task's queued turns are withdrawn; a turn of it that already
         runs is interrupted (never an unrelated turn ahead of it in the queue), and the task stays
         tracked (cancelled) so that interrupted turn is swallowed instead of reaching the surface's
-        own speech or text."""
+        own speech or text. The unsaid parts of a long result are dropped too."""
+        self._clear_parts()
         task = self._task if self.consult_active else None
         if task is not None:
             task.cancelled = True
@@ -272,7 +454,17 @@ class LiveDelegationController:
             return True
         if not self._session.alive:
             return False
-        spoken = spoken_reply(response) or "That's done."
+        parts = spoken_parts(response) or ["That's done."]
+        with self._lock:
+            # A new task begun meanwhile owns the dialogue: this result is said whole, unsplit.
+            if self._task is not None and not self._task.cancelled:
+                parts = [" ".join(parts)]
+            if len(parts) > 1:
+                self._parts, self._next_part = parts, 0
+                # False: the session ended; the surface delivers the answer its own way.
+                return self._say_next_part()
+            self._clear_parts()
+        spoken = parts[0]
         if not self._session.speak_verbatim(spoken):
             return False  # the session ended: the surface delivers the answer its own way
         self._session.system_note(
@@ -299,4 +491,7 @@ class LiveDelegationController:
             self._session.speak_verbatim(text)
 
 
-__all__ = ["LiveDelegationController", "TurnRunner", "spoken_reply"]
+__all__ = [
+    "LiveDelegationController", "TurnRunner", "is_continue_reply", "is_decline_reply", "spoken_parts",
+    "spoken_reply", "spoken_utterance",
+]

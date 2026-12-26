@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from speech.voice.live_delegation import FULL_ANSWER_POINTER, SPOKEN_WORD_CAP, LiveDelegationController
+from speech.voice.live_delegation import NEXT_PART_PROMPT, SPOKEN_WORD_CAP, LiveDelegationController
 
 
 class _Session:
@@ -110,15 +110,15 @@ def test_cancelled_task_is_swallowed_silently(call):
     assert session.spoken == []
 
 
-def test_long_answer_is_cut_for_speech_but_keeps_the_question_it_asks():
+def test_long_answer_is_spoken_in_parts_ending_on_the_next_part_question():
     session, runner = _Session(), _Runner()
     ctrl = LiveDelegationController(session, runner)
     ctrl.on_function_call("ask_hermes", "c1", json.dumps({"request": "compare five e-bikes"}))
     body = " ".join(f"Bike {i} has a range of {i}0 miles and weighs {i}5 pounds." for i in range(1, 15))
     assert ctrl.on_turn_complete("compare five e-bikes", f"{body} Which one would you like?")
     spoken = session.spoken[0]
-    assert len(spoken.split()) < SPOKEN_WORD_CAP
-    assert FULL_ANSWER_POINTER in spoken and spoken.endswith("Which one would you like?")
+    assert len(spoken.split()) <= SPOKEN_WORD_CAP
+    assert spoken.endswith(NEXT_PART_PROMPT) and ctrl.parts_pending
 
 
 def test_cancelling_a_task_still_queued_withdraws_it_and_interrupts_nothing(call):

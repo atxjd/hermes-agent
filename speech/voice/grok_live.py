@@ -58,7 +58,10 @@ ACCESS = live_auth.EngineAccess(engine="Grok Voice", account="SuperGrok / X Prem
 
 _RESULT_DELIVERY = (
     "The task's result is spoken to the user automatically, word for word, as soon as it arrives; do "
-    "not repeat or summarize it unless the user asks you to."
+    "not repeat or summarize it unless the user asks you to. A long result is said in parts, each "
+    "ending on \"Want the next part?\": when the user says yes, next or go on, call ask_hermes with "
+    "\"next part\" and say nothing else (the next part is said for you); when they say no, say "
+    "\"Okay.\"."
 )
 
 
