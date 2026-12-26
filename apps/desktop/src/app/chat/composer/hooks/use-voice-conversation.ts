@@ -258,7 +258,7 @@ export function useVoiceConversation({
   const voiceCopy = t.notifications.voice
   const { handle, levelStore } = useMicRecorder(voiceCopy)
   // What is spoken of the reply, and the answer an aside's follow-up may say again (useSpokenReply).
-  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy }
+  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply }
   const { held, holdForAside, pendingResponse } = useSpokenReply(spokenSources)
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.

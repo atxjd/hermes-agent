@@ -1,7 +1,6 @@
 import { type RefObject, useCallback, useEffect, useState } from 'react'
 
 import type { SpeechStreamSession } from '@/lib/voice-playback'
-import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 
 export interface PendingVoiceResponse {
   id: string
@@ -76,7 +75,6 @@ interface SpokenReplySources {
   asideRows?: () => number
   busy: boolean
   pendingReply: () => PendingVoiceResponse | null
-  voiceCopy: { fullAnswerInChat: string }
 }
 
 /** A reply held for an aside's follow-up turn, by turn identity: how many spoken-aside rows the
@@ -88,9 +86,10 @@ interface AsideHold {
 }
 
 /**
- * What is spoken of the reply: a long one (lib/voice-reply-length.ts) up to its cut, then a pointer
- * to the chat and the question it asks. Both speech paths and the echo guard read this, never the
- * raw reply. The closing waits for the whole reply: only then is its last question known.
+ * What is spoken of the reply: all of it, word for word. Nothing is cut and nothing points to the
+ * chat; the user stops or redirects a long answer by talking over it, and the live voice pauses a
+ * very long one once on "Want me to keep going?" (lib/voice-reply-parts.ts). Both speech paths and
+ * the echo guard read this, never the raw reply.
  *
  * `holdForAside`: an aside reached the turn while no tool ran, so the turn was writing (or
  * about to write) its final answer and cannot take the aside any more; the gateway runs it as a
@@ -99,9 +98,8 @@ interface AsideHold {
  * follow-up's reply alone be heard), a tool runs (the turn went on and the aside joins it), or
  * ASIDE_FOLLOW_UP_WAIT_MS after the turn ended.
  */
-export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply, voiceCopy }: SpokenReplySources) {
+export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply }: SpokenReplySources) {
   const [hold, setHold] = useState<AsideHold | null>(null)
-  const fullAnswerInChat = voiceCopy.fullAnswerInChat
   const toolRunning = useCallback(() => Boolean(activeToolLabel?.()), [activeToolLabel])
 
   const held = useCallback(() => {
@@ -137,19 +135,10 @@ export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply,
     return () => window.clearTimeout(timer)
   }, [busy, hold])
 
-  const pendingResponse = useCallback((): null | PendingVoiceResponse => {
-    const reply = held() ? null : pendingReply()
-    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending })
-
-    if (!reply || !capped?.cut) {
-      return reply
-    }
-
-    return {
-      ...reply,
-      text: reply.pending ? capped.text : `${capped.text}\n\n${cutReplyClosing(capped, fullAnswerInChat)}`
-    }
-  }, [fullAnswerInChat, held, pendingReply])
+  const pendingResponse = useCallback(
+    (): null | PendingVoiceResponse => (held() ? null : pendingReply()),
+    [held, pendingReply]
+  )
 
   const holdForAside = useCallback(() => {
     if (!toolRunning()) {

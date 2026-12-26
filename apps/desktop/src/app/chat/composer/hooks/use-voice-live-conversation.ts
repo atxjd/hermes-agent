@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
-import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
   type LiveAuthFallback,
   type LiveEngineMode,
@@ -11,15 +10,23 @@ import {
   type LiveTranscriptFragment,
   type VoiceLiveDelegationOptions,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport,
-  wrapUpLine
+  type VoiceLiveTransport
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { ProgressCadence, VoiceFloor } from '@/lib/voice-live-floor'
 import { replyHandOff, replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
-import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
-import { isContinueReply, isDeclineReply, laterParts, NEXT_PART_PROMPT, SpokenParts } from '@/lib/voice-reply-parts'
+import {
+  closingAsk,
+  handOffBatches,
+  handOffGroups,
+  isContinueReply,
+  isDeclineReply,
+  KEEP_GOING_PROMPT,
+  replySegments,
+  sayableSentences,
+  SpokenParts
+} from '@/lib/voice-reply-parts'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { notify, notifyError } from '@/store/notifications'
@@ -101,6 +108,9 @@ interface VoiceLiveConversationOptions {
    *  the chat on screen), or null. Shown in the chat only (store/voice-spoken-lines.ts), never
    *  submitted or given to any model. */
   beginSpokenLine?: () => null | VoiceSpokenLineSink
+  /** `voice.max_spoken_words`: words of a result said before each pause on "Want me to keep
+   *  going?" (0 or absent: no cap; a result past about 250 words still pauses once). */
+  maxSpokenWords?: number
   /** The unspoken reply; `turn`: only that admission's turn. */
   pendingResponse: (turn?: TurnWindow) => PendingVoiceResponse | null
   consumePendingResponse: (turn?: TurnWindow) => void
@@ -204,6 +214,7 @@ export function useVoiceLiveConversation({
   onStopWord,
   onSubmit,
   beginSpokenLine,
+  maxSpokenWords = 0,
   pendingResponse,
   consumePendingResponse,
   seedHistory,
@@ -326,7 +337,8 @@ export function useVoiceLiveConversation({
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
   const [handOffs] = useState(() => new LiveHandOffs()) // this request's hand-offs (live-voice-handoffs.ts)
-  // A long answer's parts not yet said: one per yes to "Want the next part?" (voice-reply-parts.ts).
+  // A very long answer's segments not yet said: one per yes to "Want me to keep going?"
+  // (voice-reply-parts.ts).
   const [replyParts] = useState(() => new SpokenParts())
   // The card asked aloud and the user's spoken answer to it: one tracker per call (start), so a
   // previous call's utterance numbers and pending answers never decide a newer call's words.
@@ -382,6 +394,7 @@ export function useVoiceLiveConversation({
     onStopWord,
     onSubmit,
     beginSpokenLine,
+    maxSpokenWords,
     pendingResponse,
     consumePendingResponse,
     seedHistory,
@@ -406,6 +419,7 @@ export function useVoiceLiveConversation({
     onStopWord,
     onSubmit,
     beginSpokenLine,
+    maxSpokenWords,
     pendingResponse,
     consumePendingResponse,
     seedHistory,
@@ -838,8 +852,9 @@ export function useVoiceLiveConversation({
       return answered
     }
 
-    /** The user said yes to "Want the next part?": the next part of the long answer, said word for
-     *  word with no Hermes turn (the same yes heard twice says nothing the second time). */
+    /** The user said yes to "Want me to keep going?": the rest of the long answer, said word for
+     *  word with no Hermes turn, in sentence-sized hand-offs a barge-in can stop between (the same
+     *  yes heard twice says nothing the second time). */
     const sayNextPart = (delegationId: null | string) => {
       const live = sessionRef.current
 
@@ -847,10 +862,8 @@ export function useVoiceLiveConversation({
         return
       }
 
-      const utterance = replyParts.take(Date.now())
-
-      if (utterance) {
-        live.speak(delegationId, utterance)
+      for (const batch of handOffBatches(replyParts.take(Date.now()) ?? [])) {
+        live.speak(delegationId, batch)
       }
     }
 
@@ -962,13 +975,19 @@ export function useVoiceLiveConversation({
 
           void askedCard.claim(utteranceIdRef.current, utterance)
 
-          // "Want the next part?" answered: a yes says the next part verbatim (no Hermes turn), a
-          // no drops the rest. Anything else leaves the parts to its own hand-off.
+          // "Want me to keep going?" answered: a yes says the rest verbatim (no Hermes turn), a no
+          // drops it but still says the reply's closing question. Anything else leaves the rest to
+          // its own hand-off.
           if (replyParts.pending) {
             if (isContinueReply(utterance)) {
               sayNextPart(replyParts.delegationId)
             } else if (isDeclineReply(utterance)) {
-              replyParts.clear()
+              const owner = replyParts.delegationId
+              const ask = replyParts.decline()
+
+              if (ask) {
+                sessionRef.current?.speak(owner, ask)
+              }
             }
           }
           if (isVoiceStopCommand(utterance)) {
@@ -1058,8 +1077,8 @@ export function useVoiceLiveConversation({
 
         const generation = ++delegationGenRef.current
 
-        // The voice handed off the user's yes to "Want the next part?" ("next part"): the next part
-        // is said verbatim under this hand-off, no Hermes turn (the same yes again says nothing).
+        // The voice handed off the user's yes to "Want me to keep going?" ("keep going"): the rest is
+        // said verbatim under this hand-off, no Hermes turn (the same yes again says nothing).
         if (
           options?.action !== 'cancel' &&
           replyParts.answers(Date.now()) &&
@@ -1487,42 +1506,43 @@ export function useVoiceLiveConversation({
         session.think(delegationId, voiceFinishedNote(response.text, false))
       }
 
-      // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
-      // A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
-      const capped = capSpokenReply(stopped ? '' : response.text, { streaming: !final })
-      const unsaid = ledger.unsaid(
-        replyHandOff(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, final)
-      )
+      // The answer is said whole, word for word; only a very long one pauses, once, on "Want me to
+      // keep going?" (voice-reply-parts.ts), and a streaming one is held at that point until it is
+      // whole. A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
+      const text = stopped ? '' : response.text
+      const maxWords = latest.current.maxSpokenWords ?? 0
+      const sentences = replyHandOff(text, { final, sealed: idleSettled }, final)
+      const sayable = sentences.slice(0, sayableSentences(text, final, maxWords))
+      const unsaid = ledger.unsaid(sayable)
       // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
       // newer delegation (submit clears the ledger and consumes this reply) drops them.
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
-        handOffs.handOver(unsaid, content => session.speak(delegationId, content))
+        // Sentence-sized hand-offs: a barge-in stops the voice at a sentence, not mid-answer.
+        for (const group of handOffGroups(unsaid)) {
+          handOffs.handOver(group, content => session.speak(delegationId, content))
+        }
         ledger.mark(unsaid)
         handOffs.userSpoke = false
         resultFlowingRef.current = true
         corrections.resultHandedOff()
       }
 
+      const segments = final && text ? replySegments(text, maxWords) : []
+      const pauses = segments.length > 1
+
       // Settled only once the turn has stayed over AND every sentence has been handed over.
-      if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease) || (capped.cut && !mayRelease)) {
+      if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease) || (pauses && !mayRelease)) {
         return false
       }
 
-      // A long answer is a dialogue: the rest is said a part per yes, each part an exact slice of
-      // the reply (its closing question included), and the whole answer stays in the chat.
-      const parts = capped.cut ? laterParts(response.text, capped.text) : []
-
-      if (parts.length > 0) {
-        replyParts.hold(delegationId, parts)
-        session.speak(delegationId, NEXT_PART_PROMPT)
-      } else if (capped.ask) {
-        // The reply asks the user something: said word for word and last, never left to a summary.
-        const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
-        session.speak(delegationId, cutReplyClosing(capped, pointer))
-      } else if (capped.cut) {
-        session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
+      // A very long answer pauses once: the rest is said after a yes, word for word, each segment
+      // an exact slice of the reply; a no still says its closing question.
+      if (pauses) {
+        const ask = closingAsk(text)
+        replyParts.hold(delegationId, segments.slice(1), segments.at(-1)?.at(-1) === ask ? ask : '')
+        session.speak(delegationId, KEEP_GOING_PROMPT)
       }
 
       latest.current.consumePendingResponse(turn)

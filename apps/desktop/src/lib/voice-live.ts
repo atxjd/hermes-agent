@@ -152,6 +152,9 @@ export interface VoiceLiveStatus {
   voice: string
   /** `voice.greeting`: the voice greets on connect. */
   greeting: boolean
+  /** `voice.max_spoken_words`: words of a result said before each pause on "Want me to keep
+   *  going?" (0 or absent: no cap). */
+  maxSpokenWords?: number
   /** Available engines in Auto order. Older gateways omit this list. */
   autoCandidates?: LiveEngineMode[]
   /** Every engine the backend knows, under the talked-to profile's keys. */
@@ -338,6 +341,10 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
       : undefined,
     engines,
     greeting: response.greeting === true,
+    maxSpokenWords:
+      typeof response.max_spoken_words === 'number' && response.max_spoken_words > 0
+        ? Math.floor(response.max_spoken_words)
+        : 0,
     mode,
     selected: response.selected === undefined ? mode : parseMode(response.selected)
   }
