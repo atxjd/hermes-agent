@@ -1,5 +1,5 @@
-// A long chained reply is spoken up to its cut (the intro and first item of a list), then the
-// localized pointer to the chat; the rest is never read aloud.
+// A long chained reply is spoken whole, word for word: nothing is cut and nothing points to the
+// chat (the user stops it by talking over it).
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -103,7 +103,7 @@ afterEach(() => {
 })
 
 describe('useVoiceConversation long replies', () => {
-  it('speaks a list answer as its intro and first item, then points to the chat', async () => {
+  it('speaks a list answer whole, every item, with no pointer to the chat', async () => {
     const hook = await thinkingTurn()
     reply = {
       id: 'reply-1',
@@ -117,14 +117,15 @@ describe('useVoiceConversation long replies', () => {
     }
     hook.rerender({ busy: false })
 
-    await waitFor(() => expect(spoken()).toContain('The full answer is in the chat.'))
+    await waitFor(() => expect(spoken()).toContain('Nemo Dagger at 399 dollars'))
     expect(spoken()).toContain('REI Half Dome at 229 dollars')
-    expect(spoken()).not.toContain('Big Agnes')
+    expect(spoken()).toContain('Big Agnes Copper Spur at 449 dollars')
+    expect(spoken()).not.toContain('The full answer is in the chat.')
   })
 
-  it('a cut answer that asks the user to pick still ends on its question', async () => {
+  it('a long answer that asks the user to pick is said whole and ends on its question', async () => {
     const hook = await thinkingTurn()
-    // A long live-shaped reply whose cut falls before its question: the call then sat silent.
+    // A long live-shaped reply whose old cut fell before its question.
     reply = {
       id: 'reply-1',
       pending: false,
@@ -132,10 +133,9 @@ describe('useVoiceConversation long replies', () => {
     }
     hook.rerender({ busy: false })
 
-    await waitFor(() => expect(spoken()).toContain('The full answer is in the chat.'))
-    expect(spoken()).toContain('Roaring Fork')
-    expect(spoken().trimEnd().endsWith('The full answer is in the chat. Which one would you like to choose?')).toBe(
-      true
-    )
+    await waitFor(() => expect(spoken()).toContain('Which one would you like to choose?'))
+    expect(spoken()).toContain('Roaring Fork the easiest for a big group.')
+    expect(spoken()).not.toContain('The full answer is in the chat.')
+    expect(spoken().trimEnd().endsWith('Which one would you like to choose?')).toBe(true)
   })
 })

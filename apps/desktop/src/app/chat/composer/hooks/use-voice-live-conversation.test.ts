@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
+import { KEEP_GOING_PROMPT } from '@/lib/voice-reply-parts'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
 import { delegationPrompt } from './live-voice-prompt'
@@ -1753,12 +1754,13 @@ describe('Live voice while Hermes works', () => {
     ])
   })
 
-  it('a long answer is a dialogue: its start, "Want the next part?", and each later part only after a yes', async () => {
+  it('a very long answer is said whole: one pause on "Want me to keep going?", the rest only after a yes', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { handlers, hook, session, wait } = await delegating(turn)
+    // 17 sentences of 15 words, then a question: past the 250-word pause limit.
     const body = Array.from(
-      { length: 16 },
-      (_, i) => `Option ${'abcdefghijklmnop'[i]} has a quiet room with good light and a short walk to the station.`
+      { length: 20 },
+      (_, i) => `Option ${'abcdefghijklmnopqrst'[i]} has a quiet room with good light and a short walk to the station.`
     )
     const raw = [...body, 'Which one would you like?'].join(' ')
 
@@ -1769,8 +1771,10 @@ describe('Live voice while Hermes works', () => {
 
     const said = () => session.speak.mock.calls.map(([, text]) => String(text))
     const first = said().join(' ')
-    expect(first.endsWith('Want the next part?')).toBe(true)
+    expect(said().length).toBeGreaterThan(2) // sentence-sized hand-offs, a barge-in stops between
+    expect(said().at(-1)).toBe(KEEP_GOING_PROMPT)
     expect(first).not.toContain('full answer is in the chat')
+    expect(first).not.toContain('Which one would you like?')
     expect(session.wrapUp).not.toHaveBeenCalled()
     const before = said().length
 
@@ -1778,32 +1782,19 @@ describe('Live voice while Hermes works', () => {
     await wait(20_000)
     expect(said()).toHaveLength(before)
 
-    const yes = () => {
-      act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'Yes.' }))
-    }
-    yes()
+    act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'Yes.' }))
     await wait(2_000)
-    expect(said()).toHaveLength(before + 1)
+    expect(said().length).toBeGreaterThan(before)
+    const after = said().length
     // The same yes handed off by the voice right after is not a skip, and not a Hermes turn.
     await act(async () => {
-      await handlers.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'Yes.' }], { request: 'next part' })
+      await handlers.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'Yes.' }], { request: 'keep going' })
     })
-    expect(said()).toHaveLength(before + 1)
+    expect(said()).toHaveLength(after)
+    expect(said().at(-1)?.endsWith('Which one would you like?')).toBe(true)
 
-    for (let i = 0; i < 6 && said().at(-1)?.endsWith('Want the next part?'); i++) {
-      await wait(7_000)
-      yes()
-      await wait(2_000)
-    }
-
-    const last = said().at(-1) ?? ''
-    expect(last.startsWith('Last part.')).toBe(true)
-    expect(last.endsWith('Which one would you like?')).toBe(true)
-
-    // Every sentence of the reply was said exactly once.
-    const spoken = said()
-      .join(' ')
-      .replace(/Want the next part\?|Last part\./g, ' ')
+    // Every sentence of the reply was said exactly once, verbatim.
+    const spoken = said().join(' ').replace(KEEP_GOING_PROMPT, ' ')
     for (const sentence of [...body, 'Which one would you like?']) {
       expect(spoken.split(sentence).length - 1).toBe(1)
     }
@@ -1812,7 +1803,7 @@ describe('Live voice while Hermes works', () => {
   it('a no, or a new request, drops the rest of a long answer', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { handlers, hook, session, wait } = await delegating(turn)
-    const raw = Array.from({ length: 16 }, (_, i) => `Fact ${'abcdefghijklmnop'[i]} is that the river runs fast in early spring here.`).join(' ')
+    const raw = Array.from({ length: 24 }, (_, i) => `Fact ${'abcdefghijklmnopqrstuvwx'[i]} is that the river runs fast in early spring here.`).join(' ')
 
     await wait(5_000)
     turn.reply = voiceReply(false, ['a1', raw])
@@ -1828,7 +1819,7 @@ describe('Live voice while Hermes works', () => {
     expect(session.speak.mock.calls).toHaveLength(before)
   })
 
-  it('a long list answer: the intro and first item are spoken, then the voice closes it and points to the chat', async () => {
+  it('a long list answer is said whole, every item, with no pointer to the chat', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { hook, session, wait } = await delegating(turn)
     const intro = 'I compared the five tents you asked about.'
@@ -1842,12 +1833,13 @@ describe('Live voice while Hermes works', () => {
     const said = session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
     expect(said).toContain('I compared the five tents you asked about.')
     expect(said).toContain('REI Half Dome at 229 dollars, the best value.')
-    expect(said).not.toContain('Big Agnes')
-    expect(session.wrapUp).toHaveBeenCalledOnce()
-    expect(session.wrapUp).toHaveBeenCalledWith('d1', expect.stringContaining('Big Agnes'), 2)
+    expect(said).toContain('Big Agnes at 449 dollars.')
+    expect(said).toContain('Nemo Dagger at 399 dollars.')
+    expect(said).not.toContain(KEEP_GOING_PROMPT)
+    expect(session.wrapUp).not.toHaveBeenCalled()
   })
 
-  it('a long answer that asks the user to pick ends on its question, said word for word', async () => {
+  it('an answer that asks the user to pick is said whole and ends on its question, word for word', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { hook, session, wait } = await delegating(turn)
 
@@ -1866,7 +1858,8 @@ describe('Live voice while Hermes works', () => {
     for (const name of ['Hestia', 'La Condesa', 'Roaring Fork']) {
       expect(said).toContain(name)
     }
-    expect(said.endsWith('the full answer is in the chat. Which one would you like to choose?')).toBe(true)
+    expect(said).not.toContain('full answer is in the chat')
+    expect(said.endsWith('Which one would you like to choose?')).toBe(true)
     expect(session.wrapUp).not.toHaveBeenCalled()
   })
 
