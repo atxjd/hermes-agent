@@ -238,3 +238,15 @@ DEFAULT_GREETING = "Hey, what can I do?"
 def greeting_text(voice: dict[str, Any]) -> str:
     """The line said when a live call connects (``voice.greeting``, default on), or ``""``."""
     return DEFAULT_GREETING if is_truthy_value(voice.get("greeting"), default=True) else ""
+
+
+def max_spoken_words(voice: Any) -> int:
+    """``voice.max_spoken_words``: words of a live result said before each pause on "Want me to
+    keep going?" (``live_delegation``); 0, absent or unreadable means no cap (only a result past
+    about 250 words pauses, once)."""
+    value = voice.get("max_spoken_words") if isinstance(voice, dict) else None
+    try:
+        words = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(words, 0)

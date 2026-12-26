@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from speech.voice import elevenlabs_live, gemini_live, grok_live, live
-from speech.voice.live_policy import greeting_text, voice_section
+from speech.voice.live_policy import greeting_text, max_spoken_words, voice_section
 
 CHAINED_MODE = "chained"
 AUTO_MODE = "auto"
@@ -128,6 +128,7 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
         "mode": mode,
         **active,
         "greeting": bool(greeting_text(voice)),
+        "max_spoken_words": max_spoken_words(voice),
         "auto_candidates": auto_candidates,
         "engines": engines,
     }
@@ -137,14 +138,16 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
     """Open a vendor session for ``req.engine`` under the current profile scope.
 
     Every engine's answer carries ``greeting``: the line the renderer has the voice say once the
-    call connects (``""`` when ``voice.greeting`` is off). Raises ``ValueError`` for an unknown
+    call connects (``""`` when ``voice.greeting`` is off), and ``max_spoken_words``: the
+    renderer's pause cap for a spoken result (``voice.max_spoken_words``; 0: no cap). Raises ``ValueError`` for an unknown
     engine or a missing credential, ``RuntimeError`` when the vendor refuses.
     """
     engine = LIVE_ENGINES.get(normalize_voice_chat_mode(req.engine) or "")
     if engine is None:
         raise ValueError(f"unknown live voice engine: {req.engine!r}")
     voice = voice_section()
-    return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice)}
+    return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice),
+            "max_spoken_words": max_spoken_words(voice)}
 
 
 def release_live_session(engine: str, release_id: str) -> dict[str, Any]:

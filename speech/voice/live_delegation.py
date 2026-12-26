@@ -34,7 +34,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol
 
-from speech.voice.live_policy import LIVE_TOOLS
+from speech.voice.live_policy import LIVE_TOOLS, max_spoken_words
 
 logger = logging.getLogger(__name__)
 
@@ -210,17 +210,6 @@ def is_decline_reply(transcript: str) -> bool:
     words = _answer_words(transcript)
     return (0 < len(words) <= 6 and any(w in _DECLINE for w in words)
             and all(w in _DECLINE or w in _DECLINE_FILLER for w in words))
-
-
-def max_spoken_words(voice: Any) -> int:
-    """``voice.max_spoken_words``: words said before each pause on ``KEEP_GOING_PROMPT``; 0, absent
-    or unreadable means no cap (only a reply past ``LONG_REPLY_PAUSE_WORDS`` pauses, once)."""
-    value = voice.get("max_spoken_words") if isinstance(voice, dict) else None
-    try:
-        words = int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-    return max(words, 0)
 
 
 def _owns_turn_text(task: str, message: str) -> bool:
