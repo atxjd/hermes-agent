@@ -152,7 +152,7 @@ class CLIVoiceRealtimeMixin:
             if self._voice_rt_failed:
                 return False
             from speech.voice.grok_live_client import GrokVoiceError, GrokVoiceSession, load_surface_config
-            from speech.voice.live_delegation import LiveDelegationController
+            from speech.voice.live_delegation import LiveDelegationController, max_spoken_words
             voice_cfg = _config_section("voice")
             rt_cfg = load_surface_config(voice_cfg)
             try:
@@ -180,7 +180,8 @@ class CLIVoiceRealtimeMixin:
                 history=self._voice_realtime_history,
             )
             self._voice_rt_ctrl = LiveDelegationController(
-                sess, _CLIVoiceTurnRunner(self), on_event=self._voice_realtime_on_supervisor_event)
+                sess, _CLIVoiceTurnRunner(self), on_event=self._voice_realtime_on_supervisor_event,
+                max_words=max_spoken_words(voice_cfg))
             try:
                 sess.start()
             except GrokVoiceError as e:

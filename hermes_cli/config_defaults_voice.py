@@ -21,6 +21,10 @@ VOICE_DEFAULTS = {
     "voice_chat_mode": "auto",
     # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
     "greeting": True,
+    # A live result is always said whole and word for word; a very long one (past about 250
+    # words) pauses once on "Want me to keep going?". Set a word count to pause before every
+    # that-many words instead; 0 means no cap.
+    "max_spoken_words": 0,
     "gpt_live": {
         # Which credential GPT-Live runs on (speech/voice/live_auth.py):
         #   auto         — your ChatGPT sign-in first, then the OpenAI API key, then your Nous

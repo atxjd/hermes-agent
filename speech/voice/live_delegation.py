@@ -248,7 +248,8 @@ class LiveDelegationController:
         self._runner = runner
         self._on_event = on_event
         if max_words is None:  # the session's own profile config (``voice.max_spoken_words``)
-            max_words = max_spoken_words(getattr(getattr(session, "config", None), "voice", None))
+            cfg = getattr(session, "_cfg", None) or getattr(session, "config", None)
+            max_words = max_spoken_words(getattr(cfg, "voice", None))
         self._max_words = max(int(max_words or 0), 0)
         self._task: Optional[_Task] = None
         self._last_status = 0.0

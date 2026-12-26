@@ -147,6 +147,11 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "description": "The live voice greets you when a call connects",
     },
+    "voice.max_spoken_words": {
+        "type": "number",
+        "description": ("Live voice pauses on \"Want me to keep going?\" before every this many words of a "
+                        "result (0: no cap; a result past about 250 words still pauses once)"),
+    },
     "voice.gpt_live.auth": _select(
         "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
         *AUTH_MODES),
