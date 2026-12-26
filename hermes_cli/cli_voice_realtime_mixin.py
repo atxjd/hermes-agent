@@ -342,8 +342,8 @@ class CLIVoiceRealtimeMixin:
             return
         self._no_speech_count = 0
         _cprint(f"\n{_DIM}🎙 {transcript}{_RST}")
-        # A yes or no to "want the next part?" of a long hand-off result: the controller says the
-        # next part itself (no new turn) or drops the rest.
+        # A yes or no to "want me to keep going?" after a very long hand-off result's first part:
+        # the controller says the rest itself (no new turn) or drops it.
         ctrl = getattr(self, "_voice_rt_ctrl", None)
         if ctrl is not None and hasattr(ctrl, "on_user_transcript"):
             ctrl.on_user_transcript(transcript)

@@ -57,11 +57,11 @@ ACCESS = live_auth.EngineAccess(engine="Grok Voice", account="SuperGrok / X Prem
                                 config_key="voice.grok_live.auth", sign_in="hermes auth add xai-oauth")
 
 _RESULT_DELIVERY = (
-    "The task's result is spoken to the user automatically, word for word, as soon as it arrives; do "
-    "not repeat or summarize it unless the user asks you to. A long result is said in parts, each "
-    "ending on \"Want the next part?\": when the user says yes, next or go on, call ask_hermes with "
-    "\"next part\" and say nothing else (the next part is said for you); when they say no, say "
-    "\"Okay.\"."
+    "The task's result is spoken to the user automatically, word for word and whole, as soon as it "
+    "arrives; do not repeat or summarize it unless the user asks you to. The user may interrupt it "
+    "at any time. A very long result pauses once on \"That's the first part. Want me to keep "
+    "going?\": when the user says yes, call ask_hermes with \"keep going\" and say nothing else "
+    "(the rest is said for you); when they say no, say \"Okay.\"."
 )
 
 
