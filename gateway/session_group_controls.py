@@ -505,13 +505,15 @@ def _sibling_sessions(authority, reader):
 def _profiles(authority, actor, home, params, siblings=()):
     """The Bots roster: this profile's row, then every profile it can name. ``siblings`` is
     ``_roster_siblings``' snapshot; a sibling with a reader carries the same session fields."""
-    from hermes_cli.profiles import _profile_info
+    from hermes_cli.profiles import _profile_info, profile_matches_home
     import hermes_yaml as yaml
     include_sessions = params.get('include_sessions', True)
     if type(include_sessions) is not bool:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_authorities import served_profile_name
-    name = served_profile_name(home)
+    registry = getattr(getattr(authority, 'runner', None), 'session_authorities', None)
+    reg_name = registry.profile_name(authority) if registry is not None else None
+    name = reg_name if (reg_name and profile_matches_home(reg_name, home)) else served_profile_name(home)
     profile = _profile_info(name, home, is_default=name == 'default')
     row = {'name': name, 'path': str(home), 'is_default': profile.is_default,
            'model': profile.model, 'provider': profile.provider,
@@ -554,10 +556,15 @@ def _profiles(authority, actor, home, params, siblings=()):
     # Sibling profiles this process multiplexes: the roster lists them with the same
     # standing as a hosted-room destination, and the client routes their sessions by name.
     for bot, reader in siblings:
-        # The row keeps the name its home resolves to (the client routes by it); a bot that name
-        # does not reach (a linked ``profiles/<name>`` reads as ``default``) has no reader, so its
-        # row stays metadata-only.
-        discovered(served_profile_name(bot.home), bot.home,
+        # The row keeps its configured profile name whenever ``profiles/<name>`` resolves to its
+        # served home (including symlinked profile dirs), falling back to ``served_profile_name``
+        # only when the name does not route to that home; a bot with no reader stays metadata-only.
+        row_name = (
+            bot.name
+            if (bot.problem is None or profile_matches_home(bot.name, bot.home))
+            else served_profile_name(bot.home)
+        )
+        discovered(row_name, bot.home,
                    (bot.authority, reader) if reader is not None else None)
     service = getattr(authority, 'hosted_room_service', None)
     if service is not None:

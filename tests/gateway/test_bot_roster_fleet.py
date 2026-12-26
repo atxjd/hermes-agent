@@ -231,3 +231,62 @@ async def test_the_roster_and_group_seating_read_one_set_of_local_bots(fleet):
     assert set(refused) == {'delta'}
     rows = (await fleet.call(fleet.connect('default', scope='host'), 'profiles.list'))['profiles']
     assert {row['path'] for row in rows} >= {str(bot.home) for bot in bots.values()}
+
+
+@pytest.mark.asyncio
+async def test_symlinked_named_profile_keeps_its_profile_name_in_profiles_list(tmp_path, monkeypatch):
+    """A multiplexed ``profiles/<name>`` symlink pointing outside ``profiles/`` is addressable by
+    ``<name>`` via ``profile_matches_home``, so ``profiles.list`` must emit ``name == <name>`` (not
+    ``'default'``) whether queried from ``default`` or from the symlinked profile's own authority."""
+    from tests.gateway.test_hosted_group_members import _link
+    from gateway.run_runtime import initialize_gateway_runtime
+    from gateway.runtime_ownership import process_ownership
+    from gateway.session_authorities import authority_for_profile_id, owner_scope
+    from gateway.session_controls import AuthorityConnection
+
+    root, homes_list = _reserve_homes(tmp_path, monkeypatch, names=('alpha',))
+    external = tmp_path / 'external-member-home'
+    external.mkdir(parents=True)
+    linked_path = _link(external, root / 'profiles' / 'member-one')
+    homes_list.append(('member-one', linked_path.resolve()))
+    for _, home in homes_list:
+        (home / 'config.yaml').write_text('model:\n  default: fixture\nplatform_toolsets:\n  cli: []\n')
+    (root / 'profile.yaml').write_text('display_name: Hub Default\nui_meta:\n  hermes-bots:\n    title: Hub Default\n')
+    (external / 'profile.yaml').write_text('display_name: Member One\nui_meta:\n  hermes-bots:\n    title: Member One\n')
+    process_ownership.reserve([home for _, home in homes_list])
+    runner = None
+    conns = []
+    try:
+        runner = _runner(root, homes_list)
+        await initialize_gateway_runtime(runner)
+        homes = dict(homes_list)
+        store = runner.session_ticket_store
+        for active_name in ('default', 'member-one'):
+            ticket = store.mint(profile_id=str(homes[active_name].resolve()), subject='uid:desk',
+                                purpose='interactive', scope='host')
+            grant = store.redeem(ticket, profile_id=None, purpose='interactive')
+            auth = authority_for_profile_id(runner, grant['profile_id'])
+            identity = {'user_id': grant['subject'], 'provider': 'local', 'profile_id': grant['profile_id'],
+                        'instance_id': grant['instance_id'], 'capabilities': grant['capabilities'],
+                        'native_bootstrap': True, 'profile_scope': grant['scope']}
+            with owner_scope(auth):
+                conn = AuthorityConnection(auth, _Transport(), identity, operator=True)
+                conns.append(conn)
+                reply = await conn.dispatch({'id': 1, 'method': 'profiles.list', 'params': {'include_sessions': False}})
+            assert 'result' in reply, (active_name, reply)
+            rows = {row['name']: row for row in reply['result']['profiles']}
+            assert set(rows) == {'default', 'alpha', 'member-one'}, (active_name, reply['result']['profiles'])
+            assert rows['default']['is_default'] is True
+            assert rows['default']['display_name'] == 'Hub Default'
+            assert rows['member-one']['is_default'] is False
+            assert rows['member-one']['display_name'] == 'Member One'
+    finally:
+        for conn in conns:
+            with owner_scope(conn.authority):
+                await conn.close()
+        from gateway.session_persistence import authority_persistence
+        for authority in list(getattr(runner, 'session_authorities', []) or []):
+            if (handle := authority_persistence(authority)) is not None:
+                handle.close()
+        for _, home in homes_list:
+            process_ownership.release(Path(home))
